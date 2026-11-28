@@ -3,6 +3,7 @@ package chain
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 
@@ -127,4 +128,48 @@ func (c *Client) CreateEscrow(ctx context.Context, factory common.Address, p Cre
 		return nil, fmt.Errorf("pack createEscrow: %w", err)
 	}
 	return c.SendTx(ctx, factory, data, nil)
+}
+
+func validateFactoryEscrowID(escrowID *big.Int) error {
+	if escrowID == nil || escrowID.Sign() < 0 {
+		return errors.New("escrow id must be a non-negative integer")
+	}
+	return nil
+}
+
+func (c *Client) SyncOutcome(ctx context.Context, factory common.Address, escrowID *big.Int) (*types.Transaction, error) {
+	if err := validateFactoryEscrowID(escrowID); err != nil {
+		return nil, err
+	}
+	data, err := FactoryABI.Pack("syncOutcome", escrowID)
+	if err != nil {
+		return nil, fmt.Errorf("pack syncOutcome: %w", err)
+	}
+	return c.SendTx(ctx, factory, data, nil)
+}
+
+func (c *Client) OutcomeRecorded(ctx context.Context, factory common.Address, escrowID *big.Int) (bool, error) {
+	if err := validateFactoryEscrowID(escrowID); err != nil {
+		return false, err
+	}
+	data, err := FactoryABI.Pack("outcomeRecorded", escrowID)
+	if err != nil {
+		return false, fmt.Errorf("pack outcomeRecorded: %w", err)
+	}
+	result, err := c.CallContract(ctx, factory, data)
+	if err != nil {
+		return false, fmt.Errorf("call outcomeRecorded: %w", err)
+	}
+	values, err := FactoryABI.Unpack("outcomeRecorded", result)
+	if err != nil {
+		return false, fmt.Errorf("unpack outcomeRecorded: %w", err)
+	}
+	if len(values) != 1 {
+		return false, fmt.Errorf("unpack outcomeRecorded: expected 1 result, got %d", len(values))
+	}
+	recorded, ok := values[0].(bool)
+	if !ok {
+		return false, fmt.Errorf("unpack outcomeRecorded: unexpected result type %T", values[0])
+	}
+	return recorded, nil
 }

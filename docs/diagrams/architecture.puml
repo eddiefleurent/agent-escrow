@@ -189,18 +189,23 @@ package "Base (Ethereum L2)" as chain_pkg #E8F5E9 {
   [TaskEscrowFactory\n+ reputation storage] as factory #A5D6A7
   [TaskEscrow\ninstances] as escrow #A5D6A7
   factory -right-> escrow : deploys
-  escrow -left-> factory : recordOutcome()
 
   note right of escrow
-    Each TaskEscrow calls recordOutcome()
-    on the factory at settlement to report
-    task results for on-chain reputation
-    tracking and scoring.
+    Settlement stores terminalOutcome
+    after transfers succeed. It does not
+    call the factory from payout paths.
+  end note
+
+  note right of factory
+    Permissionless syncOutcome(id) reads
+    the registered escrow outcome and
+    records counters once.
   end note
 }
 
 ap2 -down-> x402 : verify + settle
 chain_client -down-> factory : JSON-RPC
+chain_client -down-> factory : syncOutcome(id)\n(explicit after confirmation)
 chain_client -down-> escrow : JSON-RPC
 indexer ..down..> factory : poll events
 indexer ..down..> escrow : poll events

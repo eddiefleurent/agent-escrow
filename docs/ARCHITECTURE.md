@@ -111,7 +111,7 @@ For internal wiring, handler-to-service relationships, and event flow detail, se
 
 ### On-Chain
 
-- `src/TaskEscrowFactory.sol` -- protocol-level configuration, escrow creation, parent/sub-escrow validity, reputation seed, and market-stability controls.
+- `src/TaskEscrowFactory.sol` -- protocol-level configuration, escrow creation, parent/sub-escrow validity, reputation seed and outcome synchronization, and market-stability controls.
 - `src/EscrowDeployer.sol` -- dedicated deployer used to keep factory size under the EIP-170 limit.
 - `src/TaskEscrow.sol` -- escrow lifecycle, funding, submission, milestone logic, dispute resolution, and settlement.
 - `test/` -- unit, ERC20, fuzz, and invariant coverage for the contracts.
@@ -215,11 +215,13 @@ None of those changes require replacing the core model. The important architectu
 
 ### Contract Responsibilities
 
-- [`src/TaskEscrowFactory.sol`](../src/TaskEscrowFactory.sol) owns protocol-level configuration, escrow creation, parent/sub-escrow validation, reputation seeding, and market-stability controls.
+- [`src/TaskEscrowFactory.sol`](../src/TaskEscrowFactory.sol) owns protocol-level configuration, escrow creation, parent/sub-escrow validation, permissionless outcome synchronization for reputation, and market-stability controls.
 - [`src/EscrowDeployer.sol`](../src/EscrowDeployer.sol) exists to keep deployment mechanics out of the factory's size budget.
-- [`src/TaskEscrow.sol`](../src/TaskEscrow.sol) owns the escrow lifecycle itself: custody, submission, approval, dispute, timeout, milestone progression, stake handling, and terminal settlement.
+- [`src/TaskEscrow.sol`](../src/TaskEscrow.sol) owns the escrow lifecycle itself: custody, submission, approval, dispute, timeout, milestone progression, stake handling, terminal settlement, and canonical terminal-outcome publication.
 
 This split matters because it keeps the per-escrow lifecycle isolated while letting protocol-wide policy evolve at the factory layer.
+
+Settlement publishes `terminalOutcome` only after payout transfers succeed and does not call the factory. After the settlement transaction is confirmed, a caller explicitly invokes `syncOutcome` through the shared Go service (`sync_reputation` MCP tool, HTTP `POST /api/v1/escrows/{id}/sync-reputation`, or `escrow-cli reputation sync <id>`). The factory records the outcome once and emits the existing indexing events. Retries are idempotent; the service checks `outcomeRecorded` first to avoid sponsoring an already-recorded no-op. Off-chain reputation views update only after the separate transaction is confirmed and the event is indexed, so they are not necessarily fresh at settlement time. This requires a fresh contract deployment and an additional transaction/gas; no background sender is part of the design.
 
 ### Lifecycle Model
 

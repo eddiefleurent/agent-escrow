@@ -40,27 +40,34 @@ type MockClient struct {
 
 	Delay time.Duration
 
-	CreateEscrowErr         error
-	LastCreateEscrowFactory common.Address
-	LastCreateEscrowParams  *CreateEscrowParams
-	FundErr                 error
-	CancelBeforeFundingErr  error
-	FundWithAuthErr         error
-	DepositStakeErr         error
-	DepositVerifierStakeErr error
-	WithdrawStakeErr        error
-	ApproveERC20Err         error
-	SubmitErr               error
-	VerifyAndApproveErr     error
-	ApproveByBuyerErr       error
-	CastVerifierVoteErr     error
-	DisputeErr              error
-	EscalateSilenceErr      error
-	ResolveDisputeErr       error
-	ClaimTimeoutRefundErr   error
-	ClaimArbitratorTimeErr  error
-	StatusVal               uint8
-	StatusErr               error
+	CreateEscrowErr            error
+	LastCreateEscrowFactory    common.Address
+	LastCreateEscrowParams     *CreateEscrowParams
+	SyncOutcomeErr             error
+	LastSyncOutcomeFactory     common.Address
+	LastSyncOutcomeID          *big.Int
+	OutcomeRecordedVal         bool
+	OutcomeRecordedErr         error
+	LastOutcomeRecordedFactory common.Address
+	LastOutcomeRecordedID      *big.Int
+	FundErr                    error
+	CancelBeforeFundingErr     error
+	FundWithAuthErr            error
+	DepositStakeErr            error
+	DepositVerifierStakeErr    error
+	WithdrawStakeErr           error
+	ApproveERC20Err            error
+	SubmitErr                  error
+	VerifyAndApproveErr        error
+	ApproveByBuyerErr          error
+	CastVerifierVoteErr        error
+	DisputeErr                 error
+	EscalateSilenceErr         error
+	ResolveDisputeErr          error
+	ClaimTimeoutRefundErr      error
+	ClaimArbitratorTimeErr     error
+	StatusVal                  uint8
+	StatusErr                  error
 
 	// Milestone-specific error fields
 	SubmitMilestoneErr              error
@@ -185,6 +192,41 @@ func (m *MockClient) CreateEscrow(_ context.Context, factory common.Address, p C
 	m.LastCreateEscrowParams = &paramsCopy
 	m.SentTxs = append(m.SentTxs, MockTxRecord{Method: "createEscrow"})
 	return makeFakeTx(), nil
+}
+
+func (m *MockClient) SyncOutcome(ctx context.Context, factory common.Address, escrowID *big.Int) (*types.Transaction, error) {
+	if err := m.applyDelay(ctx); err != nil {
+		return nil, err
+	}
+	if err := validateFactoryEscrowID(escrowID); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.LastSyncOutcomeFactory = factory
+	m.LastSyncOutcomeID = new(big.Int).Set(escrowID)
+	if m.SyncOutcomeErr != nil {
+		return nil, m.SyncOutcomeErr
+	}
+	m.SentTxs = append(m.SentTxs, MockTxRecord{Method: "syncOutcome", To: factory})
+	return makeFakeTx(), nil
+}
+
+func (m *MockClient) OutcomeRecorded(ctx context.Context, factory common.Address, escrowID *big.Int) (bool, error) {
+	if err := m.applyDelay(ctx); err != nil {
+		return false, err
+	}
+	if err := validateFactoryEscrowID(escrowID); err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.LastOutcomeRecordedFactory = factory
+	m.LastOutcomeRecordedID = new(big.Int).Set(escrowID)
+	if m.OutcomeRecordedErr != nil {
+		return false, m.OutcomeRecordedErr
+	}
+	return m.OutcomeRecordedVal, nil
 }
 
 func (m *MockClient) Fund(ctx context.Context, addr common.Address, amount *big.Int) (*types.Transaction, error) {

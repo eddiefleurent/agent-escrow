@@ -33,5 +33,15 @@ func newReputationCmd(opts *Options) *cobra.Command {
 	getCmd.Flags().StringVar(&role, "role", "", "Role filter: buyer|worker")
 	reputationCmd.AddCommand(getCmd)
 
+	syncCmd := &cobra.Command{
+		Use:   "sync <id>",
+		Short: "Synchronize a settled escrow's on-chain reputation outcome",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runPost(cmd, opts, "/api/v1/escrows/"+url.PathEscape(args[0])+"/sync-reputation", nil)
+		},
+	}
+	reputationCmd.AddCommand(syncCmd)
+
 	return reputationCmd
 }

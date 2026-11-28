@@ -296,6 +296,19 @@ Emergency resolve preserves dispute-equivalent settlement math for funded/disput
 
 The factory records per-address outcome counters on-chain, implementing the paper's immutable ledger approach for reputation (§4.6, Table 3). This provides a tamper-proof, auditable record of task outcomes that other contracts and protocols can read without trusting the off-chain server.
 
+### Settlement and Synchronization
+
+Settlement and reputation recording are separate transactions. A terminal `TaskEscrow` settlement stores its canonical `terminalOutcome` (`0` unset, `1` completed, `2` disputed, `3` failed) and emits `OutcomeReady` only after settlement transfers succeed. Settlement never calls the factory or updates reputation counters, so a factory or reputation failure cannot roll back a payout.
+
+After the settlement transaction is confirmed, any caller may invoke `TaskEscrowFactory.syncOutcome(escrowId)`. The factory resolves the registered escrow, reads its on-chain `terminalOutcome`, rejects an unset outcome, and records that outcome once. The `outcomeRecorded` marker makes repeats successful no-ops, and each successful first sync emits the existing `OutcomeRecorded` events. If synchronization fails, the settled funds remain settled and a caller can retry separately.
+
+| Functional requirement | DP-S: terminal outcome publication | DP-R: explicit outcome synchronization |
+|---|---:|---:|
+| Complete financial settlement | X | 0 |
+| Record attributable reputation | X | X |
+
+This `[[X, 0], [X, X]]` matrix is lower-triangular for the settlement/reputation boundary; it is not a whole-project triangularity claim.
+
 ### Outcome Categories
 
 | Outcome | Trigger | Description |
@@ -306,21 +319,21 @@ The factory records per-address outcome counters on-chain, implementing the pape
 
 ### Recording Mechanism
 
-The escrow contract calls `factory.recordOutcome(outcome)` on terminal state transitions that involve actual task activity. The factory validates that the caller is a registered escrow (via `escrowToId` reverse lookup), reads the buyer and active worker from stored mappings, and increments the appropriate counter in `workerReputation` and `buyerReputation`.
+On terminal state transitions that involve actual task activity, `TaskEscrow` publishes the outcome locally after its transfers. The separate `syncOutcome(escrowId)` call is permissionless, but only accepts a registered escrow whose canonical terminal outcome is set. The factory reads the buyer and original worker from stored mappings, reads the active worker from the escrow, increments the appropriate counter in `workerReputation` and `buyerReputation`, and sets `outcomeRecorded[escrowId]` in the same transaction.
 
-Pre-funding cancellation (`cancelBeforeFunding`) does **not** record an outcome since no work was attempted and no funds were at risk.
+Pre-funding cancellation (`cancelBeforeFunding`) and emergency cancellation while `Created` do **not** publish or record an outcome since no work was attempted and no funds were at risk. Funding, active work, and partial milestone progress are not terminal outcomes and cannot be synchronized.
 
 ### Backup Worker Attribution
 
 When a backup worker has been activated, reputation is attributed to the **active worker** (the backup), not the original. The original worker additionally receives a `failed` entry for having defaulted.
 
-### Anti-Spoofing Invariant
+### Registered-Outcome Invariant
 
-Only addresses registered via `createEscrow` can call `recordOutcome`. The factory stores `escrowToId[escrowAddress] = escrowId + 1` during creation (using +1 so that 0 means "not registered"). Any call from an unregistered address reverts with `NotRegisteredEscrow()`.
+Only escrows registered via `createEscrow` can supply an outcome, and the factory derives it from that escrow's `terminalOutcome`; callers cannot choose or spoof the classification. Unregistered escrow IDs revert with `NotRegisteredEscrow()`, and a registered escrow with an unset outcome reverts with `OutcomeNotReady()`. The `outcomeRecorded` marker is set atomically with the counter updates, preventing duplicate reputation entries.
 
 ### Scope and Limitations
 
-Raw outcome counters remain the canonical immutable ledger on-chain. V3 adds an off-chain append-only `reputation_events` log and a configurable damping overlay for ranking/coordination, but raw counters are never rewritten.
+Raw outcome counters remain the canonical immutable ledger on-chain. They update only after the separate sync transaction is confirmed; the off-chain append-only `reputation_events` log and reputation views update after event indexing and may lag. A read immediately after settlement can therefore show the previous counters. Existing immutable deployments retain the callback-based behavior and require a fresh factory/escrow deployment to use this separation. Explicit synchronization adds a transaction and gas cost; neither synchronization nor event indexing is automatic.
 
 ## 9) Economic Parameters
 

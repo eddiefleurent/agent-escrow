@@ -6,10 +6,6 @@ import {TransferLib} from "./TransferLib.sol";
 import {FactoryLib} from "./FactoryLib.sol";
 import {IZKVerifier} from "./IZKVerifier.sol";
 
-interface ITaskEscrowFactory {
-    function recordOutcome(uint8 outcome) external;
-}
-
 contract TaskEscrow {
     enum Status {
         Created,
@@ -68,7 +64,6 @@ contract TaskEscrow {
     error InvalidMilestoneDeadlineOrder();
     error BackupAlreadyActivated();
     error NoBackupDesignated();
-    error FactoryCallbackFailed();
     error Frozen();
     error HighAssuranceRequiresVerifier();
     error NoVerifierConfigured();
@@ -95,6 +90,7 @@ contract TaskEscrow {
     event Settled(uint256 workerNet, uint256 buyerRefund, uint256 protocolFee, uint256 workerStakeReturned);
     event Refunded(uint256 amount, uint256 workerStakeForfeited);
     event Cancelled();
+    event OutcomeReady(uint8 outcome);
 
     event MilestoneSubmitted(
         uint8 indexed milestoneIndex, bytes32 submissionHash, string submissionURI, bytes32 proofHash
@@ -165,6 +161,7 @@ contract TaskEscrow {
     uint64 public disputedAt;
     Status public status;
     bool public workerStaked;
+    uint8 public terminalOutcome;
     bytes32 public submissionHash;
     bytes32 public proofHash;
     string public submissionURI;
@@ -531,7 +528,7 @@ contract TaskEscrow {
         if (milestoneCount == 1) milestones[0].status = MilestoneStatus.Cancelled;
         _send(buyer, amount + sf);
         emit Refunded(amount, sf);
-        _recordOutcome(OUTCOME_FAILED);
+        _publishOutcome(OUTCOME_FAILED);
     }
 
     function claimArbitratorTimeout() external nonReentrant {
@@ -547,7 +544,7 @@ contract TaskEscrow {
         _send(buyer, amount + sf);
         emit ArbitratorTimeoutClaimed(msg.sender, uint64(block.timestamp));
         emit Refunded(amount, sf);
-        _recordOutcome(OUTCOME_DISPUTED);
+        _publishOutcome(OUTCOME_DISPUTED);
     }
 
     // ── Backup agent activation (paper §4.4) ──
@@ -778,13 +775,14 @@ contract TaskEscrow {
                 emit MilestoneCancelled(i);
             }
         }
+        (bool terminal, uint8 outcome) = _checkMilestonesTerminal();
+        if (!terminal) revert InvalidState();
         if (refundTotal > 0) _send(buyer, refundTotal);
         emit RemainingMilestonesAborted(fromIndex, refundTotal);
         _refundUnsettledVerifierStakes();
         _settleWorkerStake();
         status = Status.Refunded;
-        (, uint8 outcome) = _checkMilestonesTerminal();
-        _recordOutcome(outcome);
+        _publishOutcome(outcome);
     }
 
     // ── Internal ──
@@ -805,7 +803,7 @@ contract TaskEscrow {
         }
         _settleWorkerStake();
         status = Status.Settled;
-        _recordOutcome(OUTCOME_DISPUTED);
+        _publishOutcome(OUTCOME_DISPUTED);
     }
 
     function _requireMultiMsFunded() internal view {
@@ -1027,7 +1025,7 @@ contract TaskEscrow {
         _send(activeWorker, wn + sr);
         if (fee > 0) _send(treasurySnapshot, fee);
         emit Settled(wn, 0, fee, sr);
-        _recordOutcome(OUTCOME_COMPLETED);
+        _publishOutcome(OUTCOME_COMPLETED);
     }
 
     function _settleResolved(uint16 workerAwardBps) internal {
@@ -1039,7 +1037,7 @@ contract TaskEscrow {
         if (br + sf > 0) _send(buyer, br + sf);
         if (fee > 0) _send(treasurySnapshot, fee);
         emit Settled(wn, br, fee, sr);
-        _recordOutcome(OUTCOME_DISPUTED);
+        _publishOutcome(OUTCOME_DISPUTED);
     }
 
     function _doMsApprovedSettle(uint8 idx) internal {
@@ -1065,7 +1063,7 @@ contract TaskEscrow {
         if (terminal) {
             _settleWorkerStake();
             status = Status.Settled;
-            _recordOutcome(outcome);
+            _publishOutcome(outcome);
         }
     }
 
@@ -1116,11 +1114,9 @@ contract TaskEscrow {
         emit Settled(0, 0, 0, sr);
     }
 
-    function _recordOutcome(uint8 outcome) internal {
-        if (factory != address(0)) {
-            (bool ok,) = factory.call(abi.encodeWithSelector(ITaskEscrowFactory.recordOutcome.selector, outcome));
-            if (!ok) revert FactoryCallbackFailed();
-        }
+    function _publishOutcome(uint8 outcome) internal {
+        terminalOutcome = outcome;
+        emit OutcomeReady(outcome);
     }
 
     function _send(address to, uint256 value) internal {

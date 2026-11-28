@@ -30,7 +30,7 @@ On-chain: `TaskEscrowFactory` deploys `TaskEscrow` instances on Base (Ethereum L
 
 Off-chain: Single Go binary serving an MCP server, JSON REST API, and background event indexer, plus a thin `escrow-cli` client for shell workflows. SQLite storage, no external dependencies beyond an RPC endpoint.
 
-The design principle: **settle on-chain, everything else off-chain**. Bidding, matching, reputation, task decomposition, and agent orchestration remain off-chain where they can iterate independently.
+The design principle: **settle and record canonical outcomes on-chain; keep coordination off-chain**. Reputation counters are on-chain, while search, matching, task decomposition, reputation projections, and agent orchestration remain off-chain where they can iterate independently.
 
 Contributor reading order: [`AGENTS.md`](AGENTS.md) for the repo harness, [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for system boundaries and code ownership, and [`docs/SPEC.md`](docs/SPEC.md) for settlement invariants.
 
@@ -113,6 +113,7 @@ POST /api/v1/escrows/{id}/submit
 POST /api/v1/escrows/{id}/approve
 POST /api/v1/escrows/{id}/dispute
 POST /api/v1/escrows/{id}/resolve
+POST /api/v1/escrows/{id}/sync-reputation
 
 # Bidding + decomposition
 POST /api/v1/rfqs
@@ -216,7 +217,12 @@ make go-cli-build
 # DCT examples
 ./go-server/bin/escrow-cli --output json dct mint --data '{"escrow_id":1,"subject":"agent-b","operations":["submit_work"],"resources":["escrow:1"],"expires_at":1999999999}'
 ./go-server/bin/escrow-cli --output json dct introspect --data '{"token":"dct_xxx.yyy"}'
+
+# Reputation is synchronized separately after settlement is confirmed
+./go-server/bin/escrow-cli --output json reputation sync <escrow-id>
 ```
+
+Settlement does not update factory reputation counters. After the settlement transaction is confirmed, call `reputation sync` (or MCP `sync_reputation` / HTTP `POST /api/v1/escrows/{id}/sync-reputation`) and wait for that transaction to confirm; counters are idempotently recorded then, while HTTP/MCP reputation read models update after event indexing. The sync returns a transaction hash, or `already_recorded` when a prior sync has completed. Failed syncs can be retried without changing settlement. This behavior requires a fresh contract deployment and incurs a separate transaction and gas cost.
 
 HTTP DCT examples:
 

@@ -248,6 +248,21 @@ contract TaskEscrowLifecycleInvariantsTest is StdInvariant, BaseEscrowTest {
         }
     }
 
+    /// Settled and refunded escrows publish a canonical terminal outcome for separate reputation sync.
+    /// Cancellation is terminal but carries no outcome because no funded work occurred.
+    function invariant_terminalOutcomePublication() public view {
+        for (uint256 i; i < escrows.length; i++) {
+            TaskEscrow e = escrows[i];
+            TaskEscrow.Status s = e.status();
+            uint8 outcome = e.terminalOutcome();
+            if (s == TaskEscrow.Status.Settled || s == TaskEscrow.Status.Refunded) {
+                assertTrue(outcome >= 1 && outcome <= 3, "terminal escrow missing canonical outcome");
+            } else {
+                assertEq(outcome, 0, "non-settled escrow published a terminal outcome");
+            }
+        }
+    }
+
     /// SPEC §6.2 terminal exclusivity: Settled/Refunded/Cancelled are absorbing; funds only leave via withdrawStake.
     function invariant_terminalStatesAbsorbing() public view {
         _assertPartyRecipients();

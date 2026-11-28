@@ -246,7 +246,15 @@ GET /api/v1/reputation/{address}
 |------|-------------|
 | `--role buyer\|worker` | Filter by role |
 
-Responses include both immutable raw counters (`completed`, `disputed`, `failed`) and damped metrics under `damped` for stability-aware ranking.
+Responses include indexed raw counters (`completed`, `disputed`, `failed`) and damped metrics under `damped` for stability-aware ranking; they may lag until the sync event is indexed.
+
+#### `reputation sync <escrow-id>`
+
+```
+POST /api/v1/escrows/{id}/sync-reputation
+```
+
+Run after the escrow's settlement transaction is confirmed. The factory reads its canonical terminal outcome and records counters once. The response contains `tx_hash` when a transaction is sent, or `already_recorded: true` when synchronization has already completed. This is a separate transaction with additional gas; retrying after failure is safe. Wait for the sync transaction to confirm and for event indexing before expecting `reputation get` to reflect the outcome.
 
 ---
 

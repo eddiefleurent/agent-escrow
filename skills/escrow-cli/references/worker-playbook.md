@@ -374,8 +374,11 @@ escrow-cli escrow get "$ESCROW_ID" --output json | jq '{status, amount, worker_a
 
 ## Reputation Check (Optional)
 
-Your reputation is updated on-chain when escrows settle:
+After the settlement transaction is confirmed, synchronize the outcome once and wait for the sync transaction and event indexing before checking reputation:
 
 ```bash
+escrow-cli reputation sync "$ESCROW_ID" --output json
 escrow-cli reputation get "$WORKER" --output json --role worker
 ```
+
+Synchronization is permissionless and idempotent. A repeated call returns `already_recorded` after the first successful sync; the read model can lag until indexing completes.

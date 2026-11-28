@@ -79,3 +79,58 @@ func TestCreateEscrowPacksNonZeroCircuitID(t *testing.T) {
 		t.Fatalf("expected non-zero circuitID to be present in packed calldata; got %s", hex.EncodeToString(calldata))
 	}
 }
+
+func TestSyncOutcomePacksCalldataBeforeOfflineSend(t *testing.T) {
+	t.Parallel()
+
+	client, err := NewClient("", "", 84532)
+	if err != nil {
+		t.Fatalf("new offline client: %v", err)
+	}
+
+	_, err = client.SyncOutcome(context.Background(), common.HexToAddress("0x1234567890123456789012345678901234567890"), big.NewInt(42))
+	if err == nil || !strings.Contains(err.Error(), "chain client not connected") {
+		t.Fatalf("expected packed call to reach offline send, got %v", err)
+	}
+
+	data, err := FactoryABI.Pack("syncOutcome", big.NewInt(42))
+	if err != nil {
+		t.Fatalf("pack syncOutcome: %v", err)
+	}
+	if !strings.EqualFold(hex.EncodeToString(data[:4]), hex.EncodeToString(FactoryABI.Methods["syncOutcome"].ID)) {
+		t.Fatalf("unexpected syncOutcome selector: %x", data[:4])
+	}
+}
+
+func TestOutcomeRecordedPacksCalldataBeforeOfflineCall(t *testing.T) {
+	t.Parallel()
+
+	client, err := NewClient("", "", 84532)
+	if err != nil {
+		t.Fatalf("new offline client: %v", err)
+	}
+
+	_, err = client.OutcomeRecorded(context.Background(), common.HexToAddress("0x1234567890123456789012345678901234567890"), big.NewInt(42))
+	if err == nil || !strings.Contains(err.Error(), "chain client not connected") {
+		t.Fatalf("expected packed call to reach offline view, got %v", err)
+	}
+}
+
+func TestOutcomeMethodsRejectInvalidEscrowIDs(t *testing.T) {
+	t.Parallel()
+
+	client, err := NewClient("", "", 84532)
+	if err != nil {
+		t.Fatalf("new offline client: %v", err)
+	}
+	factory := common.HexToAddress("0x1234567890123456789012345678901234567890")
+
+	for _, id := range []*big.Int{nil, big.NewInt(-1)} {
+		if _, err := client.SyncOutcome(context.Background(), factory, id); err == nil || !strings.Contains(err.Error(), "non-negative") {
+			t.Fatalf("expected invalid sync id error for %v, got %v", id, err)
+		}
+		if _, err := client.OutcomeRecorded(context.Background(), factory, id); err == nil || !strings.Contains(err.Error(), "non-negative") {
+			t.Fatalf("expected invalid view id error for %v, got %v", id, err)
+		}
+	}
+}

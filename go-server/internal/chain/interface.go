@@ -21,6 +21,8 @@ type ChainClient interface {
 
 	// High-level escrow operations (V1 single-milestone)
 	CreateEscrow(ctx context.Context, factory common.Address, p CreateEscrowParams) (*types.Transaction, error)
+	SyncOutcome(ctx context.Context, factory common.Address, escrowID *big.Int) (*types.Transaction, error)
+	OutcomeRecorded(ctx context.Context, factory common.Address, escrowID *big.Int) (bool, error)
 	Fund(ctx context.Context, escrow common.Address, amount *big.Int) (*types.Transaction, error)
 	CancelBeforeFunding(ctx context.Context, escrow common.Address) (*types.Transaction, error)
 	FundWithAuthorization(ctx context.Context, escrow common.Address, from common.Address, validAfter, validBefore *big.Int, nonce [32]byte, v uint8, r, s [32]byte) (*types.Transaction, error)
