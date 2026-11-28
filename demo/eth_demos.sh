@@ -142,6 +142,19 @@ wait_tx_receipt() {
   return 1
 }
 
+sync_reputation() {
+  local escrow_id="$1"
+  local resp tx
+  resp=$(api_retry POST "/api/v1/escrows/${escrow_id}/sync-reputation")
+  tx=$(echo "$resp" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("tx_hash") or "")')
+  if [ -n "$tx" ]; then
+    echo "  Reputation sync tx for escrow $escrow_id: $tx"
+    wait_tx_mined "$tx"
+  else
+    echo "  Reputation already recorded for escrow $escrow_id"
+  fi
+}
+
 ts_plus() {
   echo $(( $(date +%s) + $1 ))
 }
@@ -766,6 +779,19 @@ echo "  ✓ Demo G complete"
 ########################################################################
 section "DEMO H: Reputation Check"
 ########################################################################
+
+step "Waiting for terminal settlement transactions"
+wait_tx_mined "$C_TX_APPROVE"
+wait_tx_mined "$D_TX_M2A"
+wait_tx_mined "$E_TX_ABORT"
+wait_tx_mined "$F_TX_APPROVE"
+wait_tx_mined "$G_TX_APPROVE"
+
+step "Synchronizing terminal outcomes"
+for SYNC_ID in "$C_ID" "$D_ID" "$E_ID" "$F_ID" "$G_ID"; do
+  sync_reputation "$SYNC_ID"
+done
+wait_indexer
 
 step "Querying reputation for worker"
 echo "  Worker ($WORKER):"

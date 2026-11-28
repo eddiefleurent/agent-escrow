@@ -112,12 +112,14 @@ contract TaskEscrowReputationTest is BaseEscrowTest {
         (uint256 escrowId, TaskEscrow escrow) = _createWithId(_defaultParams());
         _fundAndSubmit(escrow);
         _approve(escrow);
+        uint64 publishedAt = uint64(block.timestamp);
         _assertWorkerReputation(worker, 0, 0, 0);
 
+        vm.warp(block.timestamp + 100);
         vm.expectEmit(true, true, false, true, address(factory));
-        emit TaskEscrowFactory.OutcomeRecorded(escrowId, worker, "worker", "completed", uint64(block.timestamp));
+        emit TaskEscrowFactory.OutcomeRecorded(escrowId, worker, "worker", "completed", publishedAt);
         vm.expectEmit(true, true, false, true, address(factory));
-        emit TaskEscrowFactory.OutcomeRecorded(escrowId, buyer, "buyer", "completed", uint64(block.timestamp));
+        emit TaskEscrowFactory.OutcomeRecorded(escrowId, buyer, "buyer", "completed", publishedAt);
         factory.syncOutcome(escrowId);
     }
 

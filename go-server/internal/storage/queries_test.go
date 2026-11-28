@@ -544,6 +544,36 @@ func TestGetReputationViewDampingUsesOutcomeTimeNotInsertionOrder(t *testing.T) 
 	}
 }
 
+func TestGetReputationViewDampingWeightsEqualTimestampsEqually(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	publishedAt := time.Unix(2000, 0).UTC()
+
+	// Insert in the reverse of arrival order. Equal outcome timestamps must
+	// share the average positional weight instead of depending on insertion order.
+	records := []*ReputationEvent{
+		{Address: "0xworker", Role: "worker", Outcome: "completed", TxHash: "0xsync-first", LogIndex: 0, BlockNumber: 20, OccurredAt: publishedAt},
+		{Address: "0xworker", Role: "worker", Outcome: "failed", TxHash: "0xsync-second", LogIndex: 0, BlockNumber: 21, OccurredAt: publishedAt},
+	}
+	for _, rec := range records {
+		if err := db.RecordReputationOutcome(ctx, rec); err != nil {
+			t.Fatalf("record reputation outcome: %v", err)
+		}
+	}
+
+	view, err := db.GetReputationView(ctx, "0xworker", "worker", 0.5)
+	if err != nil {
+		t.Fatalf("get reputation view: %v", err)
+	}
+	// Positional weights are 0.5 and 1.0; the tie shares their average, 0.75.
+	if view.Damped.Completed < 0.749 || view.Damped.Completed > 0.751 {
+		t.Fatalf("unexpected damped completed: %f", view.Damped.Completed)
+	}
+	if view.Damped.Failed < 0.749 || view.Damped.Failed > 0.751 {
+		t.Fatalf("unexpected damped failed: %f", view.Damped.Failed)
+	}
+}
+
 func TestGetLatestRFQByParentEscrow(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()

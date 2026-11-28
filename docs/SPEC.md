@@ -333,7 +333,7 @@ Only escrows registered via `createEscrow` can supply an outcome, and the factor
 
 ### Scope and Limitations
 
-Raw outcome counters remain the canonical immutable ledger on-chain. They update only after the separate sync transaction is confirmed; the off-chain append-only `reputation_events` log and reputation views update after event indexing and may lag. Event ordering uses the escrow's original outcome-publication timestamp rather than the later sync time. A read immediately after settlement can therefore show the previous counters. Existing immutable deployments retain the callback-based behavior and require a fresh factory/escrow deployment to use this separation. Explicit synchronization adds a transaction and gas cost; neither synchronization nor event indexing is automatic.
+Raw outcome counters remain the canonical immutable ledger on-chain. They update only after the separate sync transaction is confirmed; the off-chain append-only `reputation_events` log and reputation views update after event indexing and may lag. Event ordering uses the escrow's original outcome-publication timestamp rather than the later sync time. Outcomes with equal publication timestamps share the average positional damping weight, so synchronization or indexing order cannot affect their relative weights. A read immediately after settlement can therefore show the previous counters. Existing immutable deployments retain the callback-based behavior and require a fresh factory/escrow deployment to use this separation. Explicit synchronization adds a transaction and gas cost; neither synchronization nor event indexing is automatic.
 
 ## 9) Economic Parameters
 

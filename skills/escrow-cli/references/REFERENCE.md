@@ -246,7 +246,7 @@ GET /api/v1/reputation/{address}
 |------|-------------|
 | `--role buyer\|worker` | Filter by role |
 
-Responses include indexed raw counters (`completed`, `disputed`, `failed`) and damped metrics under `damped` for stability-aware ranking; they may lag until the sync event is indexed.
+Responses include indexed raw counters (`completed`, `disputed`, `failed`) and damped metrics under `damped` for stability-aware ranking; they may lag until the sync event is indexed. Outcomes published at the same timestamp share the average positional damping weight, independent of sync/index insertion order.
 
 #### `reputation sync <escrow-id>`
 
