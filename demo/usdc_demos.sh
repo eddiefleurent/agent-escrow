@@ -900,7 +900,10 @@ step "Synchronizing terminal outcomes"
 for SYNC_ID in "$C_ID" "$D_ID" "$E_ID" "$F_ID" "$G_ID"; do
   sync_reputation "$SYNC_ID"
 done
-wait_indexer
+
+# The polling indexer runs every 15 seconds; six-second waits can miss the final sync.
+step "Waiting for indexer to process reputation sync events"
+sleep 18
 
 step "Querying reputation for worker"
 echo "  Worker ($WORKER):"
