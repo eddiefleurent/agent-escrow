@@ -57,7 +57,9 @@ contract TaskEscrowFactory {
     event ComplexityFloorUpdated(uint256 oldFloor, uint256 newFloor);
     event FactoryPaused();
     event FactoryUnpaused();
-    event OutcomeRecorded(uint256 indexed escrowId, address indexed participant, string role, string outcome);
+    event OutcomeRecorded(
+        uint256 indexed escrowId, address indexed participant, string role, string outcome, uint64 outcomePublishedAt
+    );
     event AddressFrozen(address indexed target);
     event AddressUnfrozen(address indexed target);
     event EscrowFrozen(uint256 indexed escrowId);
@@ -352,6 +354,7 @@ contract TaskEscrowFactory {
         if (outcomeRecorded[escrowId]) return;
         uint8 outcome = TaskEscrow(escrow).terminalOutcome();
         if (outcome == 0) revert OutcomeNotReady();
+        uint40 outcomePublishedAt = TaskEscrow(escrow).terminalOutcomeAt();
         outcomeRecorded[escrowId] = true;
         address buyerAddr = escrowBuyer[escrowId];
         address workerAddr = escrowWorker[escrowId];
@@ -375,14 +378,14 @@ contract TaskEscrowFactory {
             buyerReputation[buyerAddr].failed++;
         }
 
-        emit OutcomeRecorded(escrowId, activeWorkerAddr, "worker", outcomeStr);
-        emit OutcomeRecorded(escrowId, buyerAddr, "buyer", outcomeStr);
+        emit OutcomeRecorded(escrowId, activeWorkerAddr, "worker", outcomeStr, outcomePublishedAt);
+        emit OutcomeRecorded(escrowId, buyerAddr, "buyer", outcomeStr, outcomePublishedAt);
 
         // If the active worker differs from the original, also record failure for
         // the original worker (they defaulted, triggering backup activation).
         if (activeWorkerAddr != workerAddr) {
             workerReputation[workerAddr].failed++;
-            emit OutcomeRecorded(escrowId, workerAddr, "worker", "failed");
+            emit OutcomeRecorded(escrowId, workerAddr, "worker", "failed", outcomePublishedAt);
         }
     }
 

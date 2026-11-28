@@ -257,8 +257,10 @@ contract TaskEscrowLifecycleInvariantsTest is StdInvariant, BaseEscrowTest {
             uint8 outcome = e.terminalOutcome();
             if (s == TaskEscrow.Status.Settled || s == TaskEscrow.Status.Refunded) {
                 assertTrue(outcome >= 1 && outcome <= 3, "terminal escrow missing canonical outcome");
+                assertTrue(e.terminalOutcomeAt() > 0, "terminal escrow missing outcome publication time");
             } else {
                 assertEq(outcome, 0, "non-settled escrow published a terminal outcome");
+                assertEq(e.terminalOutcomeAt(), 0, "non-settled escrow published an outcome time");
             }
         }
     }

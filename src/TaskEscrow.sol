@@ -162,6 +162,7 @@ contract TaskEscrow {
     Status public status;
     bool public workerStaked;
     uint8 public terminalOutcome;
+    uint40 public terminalOutcomeAt;
     bytes32 public submissionHash;
     bytes32 public proofHash;
     string public submissionURI;
@@ -1116,6 +1117,7 @@ contract TaskEscrow {
 
     function _publishOutcome(uint8 outcome) internal {
         terminalOutcome = outcome;
+        terminalOutcomeAt = uint40(block.timestamp);
         emit OutcomeReady(outcome);
     }
 

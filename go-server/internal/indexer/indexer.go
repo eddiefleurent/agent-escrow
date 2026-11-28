@@ -515,8 +515,8 @@ func (idx *Indexer) handleOutcomeRecorded(ctx context.Context, lg types.Log) err
 	if err != nil {
 		return fmt.Errorf("unpack OutcomeRecorded: %w", err)
 	}
-	if len(values) < 2 {
-		return fmt.Errorf("OutcomeRecorded: expected 2 non-indexed values, got %d", len(values))
+	if len(values) < 3 {
+		return fmt.Errorf("OutcomeRecorded: expected 3 non-indexed values, got %d", len(values))
 	}
 
 	role, ok := values[0].(string)
@@ -526,6 +526,17 @@ func (idx *Indexer) handleOutcomeRecorded(ctx context.Context, lg types.Log) err
 	outcome, ok := values[1].(string)
 	if !ok {
 		return fmt.Errorf("OutcomeRecorded: unexpected type for outcome: %T", values[1])
+	}
+	outcomePublishedAt, ok := values[2].(uint64)
+	if !ok {
+		return fmt.Errorf("OutcomeRecorded: unexpected type for outcomePublishedAt: %T", values[2])
+	}
+	if outcomePublishedAt == 0 {
+		return errors.New("OutcomeRecorded: outcomePublishedAt must be a non-zero Unix timestamp")
+	}
+	outcomePublishedAtInt, err := numconv.Uint64ToInt64(outcomePublishedAt, "outcomePublishedAt")
+	if err != nil {
+		return fmt.Errorf("OutcomeRecorded: %w", err)
 	}
 
 	slog.Info("outcome recorded",
@@ -549,6 +560,7 @@ func (idx *Indexer) handleOutcomeRecorded(ctx context.Context, lg types.Log) err
 		TxHash:      lg.TxHash.Hex(),
 		LogIndex:    logIndex,
 		BlockNumber: blockNumber,
+		OccurredAt:  time.Unix(outcomePublishedAtInt, 0).UTC(),
 	})
 }
 

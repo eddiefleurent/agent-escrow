@@ -82,6 +82,7 @@ contract TaskEscrowReputationTest is BaseEscrowTest {
         emit TaskEscrow.OutcomeReady(COMPLETED);
         _approve(escrow);
         assertEq(escrow.terminalOutcome(), COMPLETED);
+        assertEq(escrow.terminalOutcomeAt(), uint40(block.timestamp));
         assertEq(uint256(escrow.status()), uint256(TaskEscrow.Status.Settled));
         _assertWorkerReputation(worker, 0, 0, 0);
         _assertBuyerReputation(0, 0, 0);
@@ -114,9 +115,9 @@ contract TaskEscrowReputationTest is BaseEscrowTest {
         _assertWorkerReputation(worker, 0, 0, 0);
 
         vm.expectEmit(true, true, false, true, address(factory));
-        emit TaskEscrowFactory.OutcomeRecorded(escrowId, worker, "worker", "completed");
+        emit TaskEscrowFactory.OutcomeRecorded(escrowId, worker, "worker", "completed", uint64(block.timestamp));
         vm.expectEmit(true, true, false, true, address(factory));
-        emit TaskEscrowFactory.OutcomeRecorded(escrowId, buyer, "buyer", "completed");
+        emit TaskEscrowFactory.OutcomeRecorded(escrowId, buyer, "buyer", "completed", uint64(block.timestamp));
         factory.syncOutcome(escrowId);
     }
 
@@ -155,7 +156,7 @@ contract TaskEscrowReputationTest is BaseEscrowTest {
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         uint256 outcomeEvents;
-        bytes32 outcomeRecordedTopic = keccak256("OutcomeRecorded(uint256,address,string,string)");
+        bytes32 outcomeRecordedTopic = keccak256("OutcomeRecorded(uint256,address,string,string,uint64)");
         for (uint256 i; i < logs.length; i++) {
             if (logs[i].topics.length > 0 && logs[i].topics[0] == outcomeRecordedTopic) outcomeEvents++;
         }
