@@ -134,7 +134,7 @@ note over Buyer, Chain : Buyer funds escrow (fund or fund_via_mandate) → Worke
 
 == Reputation Update + Damping ==
 
-Buyer -> Server : sync_reputation(escrow_id)\nafter settlement confirmation
+Buyer -> Server : sync_reputation(escrow_id)\noperator-authorized session, after confirmation
 Server -> Chain : broadcast syncOutcome(escrow_id)
 Chain --> Server : sync tx hash
 Chain -> Server : OutcomeRecorded(participant, role, outcome)

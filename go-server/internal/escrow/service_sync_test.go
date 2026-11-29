@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/eddiefleurent/agent-escrow/go-server/internal/authz"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/chain"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/config"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/storage"
@@ -22,9 +23,9 @@ func TestSyncReputationUsesConfiguredFactoryAndOnChainID(t *testing.T) {
 		EscrowAddress:  "0x1111111111111111111111111111111111111111",
 		EscrowID:       7,
 	}
-	svc := NewService(nil, mock, nil, &config.Config{ChainID: 84532, FactoryAddress: factory.Hex()})
+	svc := NewService(syncTestDB(t), mock, nil, &config.Config{ChainID: 84532, FactoryAddress: factory.Hex()})
 
-	result, err := svc.SyncReputation(context.Background(), escrow)
+	result, err := svc.SyncReputation(authz.WithOperator(context.Background()), escrow)
 	if err != nil {
 		t.Fatalf("sync reputation: %v", err)
 	}
@@ -56,9 +57,9 @@ func TestSyncReputationAlreadyRecordedDoesNotSendTransaction(t *testing.T) {
 		EscrowAddress:  "0x1111111111111111111111111111111111111111",
 		EscrowID:       0,
 	}
-	svc := NewService(nil, mock, nil, &config.Config{ChainID: 84532, FactoryAddress: factory.Hex()})
+	svc := NewService(syncTestDB(t), mock, nil, &config.Config{ChainID: 84532, FactoryAddress: factory.Hex()})
 
-	result, err := svc.SyncReputation(context.Background(), escrow)
+	result, err := svc.SyncReputation(authz.WithOperator(context.Background()), escrow)
 	if err != nil {
 		t.Fatalf("sync reputation: %v", err)
 	}
@@ -105,7 +106,7 @@ func TestSyncReputationValidatesConfigurationAndEscrow(t *testing.T) {
 				chainClient = tc.chain
 			}
 			svc := NewService(nil, chainClient, nil, tc.cfg)
-			if _, err := svc.SyncReputation(context.Background(), tc.escrow); err == nil {
+			if _, err := svc.SyncReputation(authz.WithOperator(context.Background()), tc.escrow); err == nil {
 				t.Fatal("expected validation error")
 			}
 			if tc.chain != nil && len(tc.chain.SentTxs) != 0 {
@@ -119,13 +120,13 @@ func TestSyncReputationPropagatesReadAndSendFailures(t *testing.T) {
 	factory := common.HexToAddress("0x1234567890123456789012345678901234567890")
 	escrow := &storage.Escrow{ChainID: 84532, FactoryAddress: factory.Hex(), EscrowAddress: "0x1111111111111111111111111111111111111111", EscrowID: 1}
 	svcFor := func(mock *chain.MockClient) *Service {
-		return NewService(nil, mock, nil, &config.Config{ChainID: 84532, FactoryAddress: factory.Hex()})
+		return NewService(syncTestDB(t), mock, nil, &config.Config{ChainID: 84532, FactoryAddress: factory.Hex()})
 	}
 
 	readErr := errors.New("read failed")
 	readMock := chain.NewMockClient()
 	readMock.OutcomeRecordedErr = readErr
-	if _, err := svcFor(readMock).SyncReputation(context.Background(), escrow); !errors.Is(err, readErr) {
+	if _, err := svcFor(readMock).SyncReputation(authz.WithOperator(context.Background()), escrow); !errors.Is(err, readErr) {
 		t.Fatalf("expected read failure, got %v", err)
 	}
 	if len(readMock.SentTxs) != 0 {
@@ -135,10 +136,29 @@ func TestSyncReputationPropagatesReadAndSendFailures(t *testing.T) {
 	sendErr := errors.New("send failed")
 	sendMock := chain.NewMockClient()
 	sendMock.SyncOutcomeErr = sendErr
-	if _, err := svcFor(sendMock).SyncReputation(context.Background(), escrow); !errors.Is(err, sendErr) {
+	if _, err := svcFor(sendMock).SyncReputation(authz.WithOperator(context.Background()), escrow); !errors.Is(err, sendErr) {
 		t.Fatalf("expected send failure, got %v", err)
 	}
 	if len(sendMock.SentTxs) != 0 {
 		t.Fatalf("failed send recorded a transaction: %+v", sendMock.SentTxs)
+	}
+}
+
+func syncTestDB(t *testing.T) *storage.DB {
+	t.Helper()
+	db, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func TestSyncReputationRequiresOperator(t *testing.T) {
+	// An authenticated participant address is insufficient to sponsor a transaction.
+	ctx := authz.WithCaller(t.Context(), authz.Principal{Address: "0xowner", Authenticated: true})
+	svc := NewService(nil, nil, nil, nil)
+	if _, err := svc.SyncReputation(ctx, nil); !errors.Is(err, authz.ErrNotAuthenticated) {
+		t.Fatalf("expected operator authentication before accessing state, got %v", err)
 	}
 }

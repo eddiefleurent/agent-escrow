@@ -1732,6 +1732,10 @@ func validationMessage(err error) string {
 }
 
 func handleEscrowServiceActionError(w http.ResponseWriter, r *http.Request, action string, escrowID int64, err error) {
+	if errors.Is(err, authz.ErrNotAuthenticated) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "operator authentication required"})
+		return
+	}
 	if escrowservice.IsValidation(err) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": validationMessage(err)})
 		return

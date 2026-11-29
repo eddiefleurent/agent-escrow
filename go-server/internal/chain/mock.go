@@ -3,13 +3,14 @@ package chain
 import (
 	"context"
 	"crypto/rand"
-	"errors"
 	"math/big"
 	"sync"
 	"time"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 // MockClient implements ChainClient for testing without a live RPC connection.
@@ -30,8 +31,12 @@ type MockClient struct {
 	Logs    []types.Log
 	LogsErr error
 
-	Receipt    *types.Receipt
-	ReceiptErr error
+	Receipt           *types.Receipt
+	ReceiptErr        error
+	BroadcastErr      error
+	Broadcasts        []common.Hash
+	ConfirmedNonceVal uint64
+	ConfirmedNonceErr error
 
 	CallResult []byte
 	CallErr    error
@@ -178,7 +183,7 @@ func (m *MockClient) TransactionReceipt(_ context.Context, _ common.Hash) (*type
 	if m.Receipt != nil {
 		return m.Receipt, nil
 	}
-	return nil, errors.New("receipt not found")
+	return nil, ethereum.NotFound
 }
 
 func (m *MockClient) CreateEscrow(_ context.Context, factory common.Address, p CreateEscrowParams) (*types.Transaction, error) {
@@ -195,6 +200,10 @@ func (m *MockClient) CreateEscrow(_ context.Context, factory common.Address, p C
 }
 
 func (m *MockClient) SyncOutcome(ctx context.Context, factory common.Address, escrowID *big.Int) (*types.Transaction, error) {
+	return m.SyncOutcomeWithRecorder(ctx, factory, escrowID, nil)
+}
+
+func (m *MockClient) SyncOutcomeWithRecorder(ctx context.Context, factory common.Address, escrowID *big.Int, record func(*types.Transaction) error) (*types.Transaction, error) {
 	if err := m.applyDelay(ctx); err != nil {
 		return nil, err
 	}
@@ -208,8 +217,36 @@ func (m *MockClient) SyncOutcome(ctx context.Context, factory common.Address, es
 	if m.SyncOutcomeErr != nil {
 		return nil, m.SyncOutcomeErr
 	}
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		return nil, err
+	}
+	tx, err := types.SignTx(types.NewTransaction(0, factory, big.NewInt(0), 21000, big.NewInt(1), nil), types.NewEIP155Signer(m.chainID), key)
+	if err != nil {
+		return nil, err
+	}
+	if record != nil {
+		if err := record(tx); err != nil {
+			return nil, err
+		}
+	}
 	m.SentTxs = append(m.SentTxs, MockTxRecord{Method: "syncOutcome", To: factory})
-	return makeFakeTx(), nil
+	return tx, m.BroadcastErr
+}
+
+func (m *MockClient) BroadcastTx(_ context.Context, tx *types.Transaction) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Broadcasts = append(m.Broadcasts, tx.Hash())
+	return m.BroadcastErr
+}
+
+func (m *MockClient) ReserveTxNonce(_ context.Context, _ *types.Transaction) error { return nil }
+
+func (m *MockClient) ConfirmedNonce(_ context.Context, _ common.Address) (uint64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.ConfirmedNonceVal, m.ConfirmedNonceErr
 }
 
 func (m *MockClient) OutcomeRecorded(ctx context.Context, factory common.Address, escrowID *big.Int) (bool, error) {

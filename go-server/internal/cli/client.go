@@ -99,7 +99,8 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 
 	httpClient := c.httpClient
 	if strings.HasPrefix(normalizedPath, "/api/v1/emergency/") ||
-		normalizedPath == "/api/v1/dcts/audit" || normalizedPath == "/api/v1/dcts/emergency-override" {
+		normalizedPath == "/api/v1/dcts/audit" || normalizedPath == "/api/v1/dcts/emergency-override" ||
+		isReputationSyncPath(normalizedPath) {
 		if token := os.Getenv("ESCROW_ADMIN_TOKEN"); token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 			// Limit this credential to the configured endpoint, even across redirects.
@@ -131,6 +132,12 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 		return json.RawMessage("{}"), nil
 	}
 	return json.RawMessage(respBody), nil
+}
+
+func isReputationSyncPath(path string) bool {
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	return len(parts) == 5 && parts[0] == "api" && parts[1] == "v1" &&
+		parts[2] == "escrows" && parts[3] != "" && parts[4] == "sync-reputation"
 }
 
 func parseAPIError(statusCode int, body []byte) error {

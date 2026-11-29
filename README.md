@@ -224,6 +224,10 @@ make go-cli-build
 
 Settlement does not update factory reputation counters. After the settlement transaction is confirmed, call `reputation sync` (or MCP `sync_reputation` / HTTP `POST /api/v1/escrows/{id}/sync-reputation`) and wait for that transaction to confirm; counters are idempotently recorded then, while HTTP/MCP reputation read models update after event indexing. The sync returns a transaction hash, or `already_recorded` when a prior sync has completed. Failed syncs can be retried without changing settlement. This behavior requires a fresh contract deployment and incurs a separate transaction and gas cost.
 
+Server-sponsored sync requires operator authorization. HTTP accepts `Authorization: Bearer <ADMIN_TOKEN>`, and the CLI reads `ESCROW_ADMIN_TOKEN`. The operator-launched MCP stdio session grants this authority to its attached client. Pending retries reuse the signed transaction persisted in SQLite, including after restart or an ambiguous RPC response. A confirmed revert or consumed nonce permits a fresh attempt after checking the outcome again. Direct on-chain `syncOutcome` remains permissionless and uses the caller's gas.
+
+If another wallet records the outcome before a stored transaction is mined, retrying replays the reserved transaction to consume its nonce, returns `tx_hash`, and incurs gas for an on-chain no-op.
+
 HTTP DCT examples:
 
 ```bash

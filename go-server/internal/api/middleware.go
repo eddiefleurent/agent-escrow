@@ -132,7 +132,7 @@ func requireAdmin(adminToken, ownerAddress string, next http.HandlerFunc) http.H
 			return
 		}
 		// DCT emergency overrides authorize against the configured factory owner.
-		ctx := authz.WithCaller(r.Context(), authz.Principal{
+		ctx := authz.WithCaller(authz.WithOperator(r.Context()), authz.Principal{
 			Address:       ownerAddress,
 			Authenticated: ownerAddress != "",
 		})

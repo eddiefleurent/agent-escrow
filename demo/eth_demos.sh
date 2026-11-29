@@ -59,7 +59,7 @@ jq_set() {
 api_curl() {
   local path="$1"
   shift
-  if [[ "$path" == /api/v1/emergency/* ]]; then
+  if [[ "$path" == /api/v1/emergency/* || "$path" == /api/v1/escrows/*/sync-reputation ]]; then
     curl "$@" -H @- <<<"Authorization: Bearer ${ESCROW_ADMIN_TOKEN}"
   else
     curl "$@"

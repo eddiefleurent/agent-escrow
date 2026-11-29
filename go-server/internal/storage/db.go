@@ -3,11 +3,13 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	_ "embed"
 	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	_ "modernc.org/sqlite" // SQLite driver registration
 )
@@ -93,8 +95,12 @@ var migration026SQL string
 //go:embed migrations/027_add_sealed_bid_hardening.sql
 var migration027SQL string
 
+//go:embed migrations/028_add_reputation_sync_transactions.sql
+var migration028SQL string
+
 type DB struct {
-	db *sql.DB
+	db                 *sql.DB
+	reputationSyncGate chan struct{}
 
 	beginImmediateTxHookMu       sync.RWMutex
 	beginImmediateTxHook         func()
@@ -165,6 +171,7 @@ func Open(dsn string) (*DB, error) {
 		{"025", migration025SQL},
 		{"026", migration026SQL},
 		{"027", migration027SQL},
+		{"028", migration028SQL},
 	}
 
 	for _, m := range migrations {
@@ -174,7 +181,7 @@ func Open(dsn string) (*DB, error) {
 		}
 	}
 
-	return &DB{db: sqlDB}, nil
+	return &DB{db: sqlDB, reputationSyncGate: make(chan struct{}, 1)}, nil
 }
 
 func runIdempotentMigration(ctx context.Context, sqlDB *sql.DB, name, migrationSQL string) error {
@@ -261,6 +268,10 @@ func (tx *ImmediateTx) Commit(ctx context.Context) error {
 		return nil
 	}
 	_, err := tx.conn.ExecContext(ctx, "COMMIT")
+	if err != nil {
+		// A canceled request must not return an open transaction to the pool.
+		_ = tx.rollbackConn(ctx)
+	}
 	closeErr := tx.conn.Close()
 	if err != nil {
 		return fmt.Errorf("commit immediate tx: %w", err)
@@ -275,7 +286,7 @@ func (tx *ImmediateTx) Rollback(ctx context.Context) error {
 	if !tx.done.CompareAndSwap(false, true) {
 		return nil
 	}
-	_, err := tx.conn.ExecContext(ctx, "ROLLBACK")
+	err := tx.rollbackConn(ctx)
 	closeErr := tx.conn.Close()
 	if err != nil {
 		return fmt.Errorf("rollback immediate tx: %w", err)
@@ -284,6 +295,17 @@ func (tx *ImmediateTx) Rollback(ctx context.Context) error {
 		return fmt.Errorf("close immediate tx conn after rollback: %w", closeErr)
 	}
 	return nil
+}
+
+func (tx *ImmediateTx) rollbackConn(ctx context.Context) error {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, err := tx.conn.ExecContext(cleanupCtx, "ROLLBACK")
+	if err != nil {
+		// Discard a connection whose transaction state could not be cleaned up.
+		_ = tx.conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
+	return err
 }
 
 func (d *DB) SQLDB() *sql.DB {

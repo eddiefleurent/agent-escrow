@@ -150,21 +150,21 @@ package "Go Server" as server #E3F2FD {
   ucp_service -down-> storage
   mcp_server -down-> bidding_service
   mcp_server -down-> decomposition_service
-  mcp_server -down-> escrow_service
+  mcp_server -down-> escrow_service : sponsored sync\n(trusted operator stdio)
   mcp_server -down-> chain_client
   mcp_server -down-> storage
   mcp_server -right-> event_bus : subscribe_events\n(polling)
   mcp_server -down-> authz_engine : DCT authz
   http_api -down-> bidding_service
   http_api -down-> decomposition_service
-  http_api -down-> escrow_service
+  http_api -down-> escrow_service : sponsored sync\n(admin bearer token)
   http_api -down-> chain_client
   http_api -down-> storage
   http_api -down-> authz_engine : DCT authz
   ap2 -down-> chain_client
   ap2 -down-> storage
   escrow_service -down-> chain_client
-  escrow_service -down-> storage
+  escrow_service -down-> storage : record signed sync tx\nbefore broadcast
   bidding_service -down-> chain_client
   bidding_service -down-> storage
   decomposition_service -right-> bidding_service : finalize -> create RFQs

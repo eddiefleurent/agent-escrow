@@ -5,9 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eddiefleurent/agent-escrow/go-server/internal/authz"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/chain"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/config"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/storage"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -91,7 +93,7 @@ func TestMCPEmergencyToolRegistration(t *testing.T) {
 }
 
 func TestSyncReputationHandlerUsesSharedService(t *testing.T) {
-	ctx := t.Context()
+	ctx := authz.WithOperator(t.Context())
 	db, err := storage.Open(":memory:")
 	if err != nil {
 		t.Fatalf("open db: %v", err)
@@ -125,6 +127,7 @@ func TestSyncReputationHandlerUsesSharedService(t *testing.T) {
 	}
 
 	mock.OutcomeRecordedVal = true
+	mock.Receipt = &types.Receipt{Status: types.ReceiptStatusSuccessful}
 	result, _, err = s.handleSyncReputation(ctx, nil, escrowIDArgs{EscrowID: FlexibleString("1")})
 	if err != nil {
 		t.Fatalf("handle already-recorded sync_reputation: %v", err)

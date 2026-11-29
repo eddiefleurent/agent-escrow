@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/attestation"
+	"github.com/eddiefleurent/agent-escrow/go-server/internal/authz"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/chain"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/config"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/indexer"
@@ -600,6 +601,9 @@ func (s *Service) ResolveEscrowID(ctx context.Context, raw string) (*storage.Esc
 }
 
 func (s *Service) SyncReputation(ctx context.Context, escrow *storage.Escrow) (*SyncReputationResult, error) {
+	if !authz.IsOperator(ctx) {
+		return nil, authz.ErrNotAuthenticated
+	}
 	if escrow == nil {
 		return nil, fmt.Errorf("%w: escrow is required", ErrValidation)
 	}
@@ -634,22 +638,7 @@ func (s *Service) SyncReputation(ctx context.Context, escrow *storage.Escrow) (*
 		return nil, err
 	}
 
-	onChainID := big.NewInt(escrow.EscrowID)
-	recorded, err := s.Chain.OutcomeRecorded(ctx, factory, onChainID)
-	if err != nil {
-		return nil, fmt.Errorf("check on-chain reputation outcome: %w", err)
-	}
-	if recorded {
-		return &SyncReputationResult{AlreadyRecorded: true}, nil
-	}
-	tx, err := s.Chain.SyncOutcome(ctx, factory, onChainID)
-	if err != nil {
-		return nil, fmt.Errorf("sync on-chain reputation outcome: %w", err)
-	}
-	if tx == nil {
-		return nil, errors.New("sync on-chain reputation outcome returned no transaction")
-	}
-	return &SyncReputationResult{TxHash: tx.Hash().Hex()}, nil
+	return s.syncReputationTransaction(ctx, factory, escrow.EscrowID)
 }
 
 func IsERC20Token(token string) bool {

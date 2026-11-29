@@ -90,6 +90,21 @@ func Deny(r DenyReason) Result { return Result{Allowed: false, Reason: r} }
 // callerKey is the context key for storing caller identity.
 type callerKey struct{}
 
+type operatorKey struct{}
+
+// WithOperator grants permission to spend the server operator's gas. Only a
+// trusted transport boundary may set it, after authenticating the operator.
+func WithOperator(ctx context.Context) context.Context {
+	return context.WithValue(ctx, operatorKey{}, true)
+}
+
+// IsOperator reports whether the transport authenticated the server operator.
+// A caller-supplied participant address does not grant this permission.
+func IsOperator(ctx context.Context) bool {
+	operator, _ := ctx.Value(operatorKey{}).(bool)
+	return operator
+}
+
 // WithCaller attaches a Principal to the context.
 func WithCaller(ctx context.Context, p Principal) context.Context {
 	return context.WithValue(ctx, callerKey{}, p)

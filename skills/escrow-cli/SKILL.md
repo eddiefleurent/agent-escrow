@@ -192,7 +192,9 @@ escrow-cli dct mint --data '{}' --output json
 ```
 
 Reputation synchronization is a separate action from settlement. After the settlement
-transaction is confirmed, call `escrow-cli reputation sync <id>`; retrying is safe,
+transaction is confirmed, set `ESCROW_ADMIN_TOKEN` to the server's `ADMIN_TOKEN`
+and call `escrow-cli reputation sync <id>`. The operator pays the gas. Pending
+retries reuse the signed transaction stored in SQLite, including after restart,
 and an already-recorded outcome returns `already_recorded` without another transaction.
 Wait for the sync transaction to confirm and for event indexing before expecting the
 reputation read model to reflect the new counters. A sync failure does not undo payout.

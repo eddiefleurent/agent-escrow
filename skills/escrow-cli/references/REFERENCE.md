@@ -256,6 +256,10 @@ POST /api/v1/escrows/{id}/sync-reputation
 
 Run after the escrow's settlement transaction is confirmed. The factory reads its canonical terminal outcome and records counters once. The response contains `tx_hash` when a transaction is sent, or `already_recorded: true` when synchronization has already completed. This is a separate transaction with additional gas; retrying after failure is safe. Wait for the sync transaction to confirm and for event indexing before expecting `reputation get` to reflect the outcome.
 
+Set `ESCROW_ADMIN_TOKEN` to the server's `ADMIN_TOKEN` for this operator-sponsored request. Pending retries return the same signed transaction hash and can resume submission after a restart. Receipt/RPC errors preserve that transaction. A confirmed revert or consumed nonce permits a fresh attempt after another outcome check. The operator-launched MCP stdio session grants sponsorship authority to its attached client. Direct on-chain `syncOutcome` is permissionless and caller-funded.
+
+If another wallet has already recorded the outcome while the stored nonce remains unconsumed, retry replays the reserved transaction, returns `tx_hash`, and incurs no-op gas to fill the nonce. After reconciliation, subsequent calls return `already_recorded`.
+
 ---
 
 ### `events`

@@ -23,9 +23,11 @@ type Client struct {
 	key          *ecdsa.PrivateKey
 	address      common.Address
 	chainID      *big.Int
-	mu           sync.Mutex
+	signerOnce   sync.Once
+	signerGate   chan struct{}
 	nonce        uint64
 	nonceOK      bool
+	nonceFloor   uint64 // nonces reserved by durably recorded transactions
 	logChunkSize uint64
 }
 
@@ -117,6 +119,10 @@ func (c *Client) FilterLogs(ctx context.Context, addresses []common.Address, top
 }
 
 func (c *Client) SendTx(ctx context.Context, to common.Address, data []byte, value *big.Int) (*types.Transaction, error) {
+	return c.sendTx(ctx, to, data, value, nil)
+}
+
+func (c *Client) sendTx(ctx context.Context, to common.Address, data []byte, value *big.Int, record func(*types.Transaction) error) (*types.Transaction, error) {
 	if c.eth == nil {
 		return nil, errors.New("chain client not connected (offline mode)")
 	}
@@ -124,22 +130,28 @@ func (c *Client) SendTx(ctx context.Context, to common.Address, data []byte, val
 		return nil, errors.New("no private key configured")
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if err := c.acquireSigner(ctx); err != nil {
+		return nil, err
+	}
+	defer func() { <-c.signerGate }()
+	if record != nil {
+		// Refresh after a confirmed replacement consumed a previously stored nonce.
+		c.nonceOK = false
+	}
 
-	return c.sendTxLocked(ctx, to, data, value, true)
+	return c.sendTxLocked(ctx, to, data, value, true, record)
 }
 
 // sendTxLocked sends a transaction while the mutex is held. If allowRetry is true
 // and the send fails with "nonce too low", it refreshes the nonce from the chain
 // and retries once.
-func (c *Client) sendTxLocked(ctx context.Context, to common.Address, data []byte, value *big.Int, allowRetry bool) (*types.Transaction, error) {
+func (c *Client) sendTxLocked(ctx context.Context, to common.Address, data []byte, value *big.Int, allowRetry bool, record func(*types.Transaction) error) (*types.Transaction, error) {
 	if !c.nonceOK {
 		nonce, err := c.eth.PendingNonceAt(ctx, c.address)
 		if err != nil {
 			return nil, fmt.Errorf("get nonce: %w", err)
 		}
-		c.nonce = nonce
+		c.nonce = max(c.nonce, nonce, c.nonceFloor)
 		c.nonceOK = true
 	}
 
@@ -170,6 +182,17 @@ func (c *Client) sendTxLocked(ctx context.Context, to common.Address, data []byt
 		return nil, fmt.Errorf("sign tx: %w", err)
 	}
 
+	if record != nil {
+		if err := record(signedTx); err != nil {
+			return nil, fmt.Errorf("record signed tx: %w", err)
+		}
+		// Once recorded, reserve this nonce even if the RPC response is ambiguous.
+		// Retries must replay the recorded bytes instead of signing a second tx.
+		c.nonce++
+		c.nonceFloor = max(c.nonceFloor, c.nonce)
+		return signedTx, c.broadcastTx(ctx, signedTx)
+	}
+
 	if err := c.eth.SendTransaction(ctx, signedTx); err != nil {
 		errMsg := err.Error()
 		// "already known" means the tx is already in the mempool — treat as success
@@ -184,15 +207,72 @@ func (c *Client) sendTxLocked(ctx context.Context, to common.Address, data []byt
 			if fetchErr != nil {
 				return nil, fmt.Errorf("send tx: %w (nonce refresh also failed: %w)", err, fetchErr)
 			}
-			c.nonce = nonce
+			c.nonce = max(c.nonce, nonce, c.nonceFloor)
 			c.nonceOK = true
-			return c.sendTxLocked(ctx, to, data, value, false)
+			return c.sendTxLocked(ctx, to, data, value, false, nil)
 		}
 		return nil, fmt.Errorf("send tx: %w", err)
 	}
 
 	c.nonce++
 	return signedTx, nil
+}
+
+// BroadcastTx replays the exact signed transaction without allocating a nonce.
+func (c *Client) BroadcastTx(ctx context.Context, tx *types.Transaction) error {
+	if c.eth == nil {
+		return errors.New("chain client not connected (offline mode)")
+	}
+	if err := c.ReserveTxNonce(ctx, tx); err != nil {
+		return err
+	}
+	return c.broadcastTx(ctx, tx)
+}
+
+// ReserveTxNonce restores a durable transaction's nonce before accepting new
+// signing requests, including when it was recorded just before a process crash.
+func (c *Client) ReserveTxNonce(ctx context.Context, tx *types.Transaction) error {
+	if tx == nil || tx.ChainId().Cmp(c.chainID) != 0 {
+		return errors.New("signed transaction has an invalid chain id")
+	}
+	sender, err := types.Sender(types.LatestSignerForChainID(c.chainID), tx)
+	if err != nil {
+		return fmt.Errorf("recover transaction sender: %w", err)
+	}
+	if err := c.acquireSigner(ctx); err != nil {
+		return err
+	}
+	defer func() { <-c.signerGate }()
+	if sender == c.address {
+		c.nonceFloor = max(c.nonceFloor, tx.Nonce()+1)
+		c.nonce = max(c.nonce, c.nonceFloor)
+	}
+	return nil
+}
+
+func (c *Client) acquireSigner(ctx context.Context) error {
+	c.signerOnce.Do(func() { c.signerGate = make(chan struct{}, 1) })
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case c.signerGate <- struct{}{}:
+		return nil
+	}
+}
+
+func (c *Client) broadcastTx(ctx context.Context, tx *types.Transaction) error {
+	if err := c.eth.SendTransaction(ctx, tx); err != nil && !strings.Contains(err.Error(), "already known") {
+		return fmt.Errorf("broadcast signed tx: %w", err)
+	}
+	return nil
+}
+
+// ConfirmedNonce reports the mined nonce, excluding pending transactions.
+func (c *Client) ConfirmedNonce(ctx context.Context, sender common.Address) (uint64, error) {
+	if c.eth == nil {
+		return 0, errors.New("chain client not connected (offline mode)")
+	}
+	return c.eth.NonceAt(ctx, sender, nil)
 }
 
 func (c *Client) CallContract(ctx context.Context, to common.Address, data []byte) ([]byte, error) {

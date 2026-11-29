@@ -432,7 +432,7 @@ func (s *Server) registerTools(srv *mcp.Server) {
 	}, s.handleGetReputation)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "sync_reputation",
-		Description: "Synchronize a settled escrow's canonical outcome to factory reputation counters after settlement is confirmed. This is separate and permissionless; retries are idempotent, and already-recorded outcomes return a no-op without another transaction.",
+		Description: "Synchronize a settled escrow's canonical outcome using the operator's gas after settlement confirms. Requires the trusted operator stdio session. Retries reuse a durable pending transaction hash; recorded outcomes return already_recorded. Direct on-chain syncOutcome calls are permissionless and caller-funded.",
 	}, s.handleSyncReputation)
 
 	mcp.AddTool(srv, &mcp.Tool{

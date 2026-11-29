@@ -14,6 +14,7 @@ import (
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/api"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/chain"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/config"
+	escrowservice "github.com/eddiefleurent/agent-escrow/go-server/internal/escrow"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/events"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/indexer"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/logging"
@@ -86,6 +87,9 @@ func run() error {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	if err := escrowservice.NewService(db, chainClient, idx, cfg).RestoreReputationSyncNonces(ctx); err != nil {
+		return err
+	}
 
 	// The polling indexer always runs for escrow-level events (each TaskEscrow
 	// is a separate contract). When CDP_WEBHOOK_SECRET is set, factory events

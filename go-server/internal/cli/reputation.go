@@ -36,6 +36,7 @@ func newReputationCmd(opts *Options) *cobra.Command {
 	syncCmd := &cobra.Command{
 		Use:   "sync <id>",
 		Short: "Synchronize a settled escrow's on-chain reputation outcome",
+		Long:  "Synchronize a settled escrow's on-chain reputation outcome using operator-sponsored gas. Requires ESCROW_ADMIN_TOKEN. Pending retries reuse the stored transaction hash.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runPost(cmd, opts, "/api/v1/escrows/"+url.PathEscape(args[0])+"/sync-reputation", nil)

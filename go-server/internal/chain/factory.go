@@ -138,6 +138,12 @@ func validateFactoryEscrowID(escrowID *big.Int) error {
 }
 
 func (c *Client) SyncOutcome(ctx context.Context, factory common.Address, escrowID *big.Int) (*types.Transaction, error) {
+	return c.SyncOutcomeWithRecorder(ctx, factory, escrowID, nil)
+}
+
+// SyncOutcomeWithRecorder durably records the signed transaction before broadcast.
+// A broadcast error returns the recorded transaction so callers can replay it.
+func (c *Client) SyncOutcomeWithRecorder(ctx context.Context, factory common.Address, escrowID *big.Int, record func(*types.Transaction) error) (*types.Transaction, error) {
 	if err := validateFactoryEscrowID(escrowID); err != nil {
 		return nil, err
 	}
@@ -145,7 +151,7 @@ func (c *Client) SyncOutcome(ctx context.Context, factory common.Address, escrow
 	if err != nil {
 		return nil, fmt.Errorf("pack syncOutcome: %w", err)
 	}
-	return c.SendTx(ctx, factory, data, nil)
+	return c.sendTx(ctx, factory, data, nil, record)
 }
 
 func (c *Client) OutcomeRecorded(ctx context.Context, factory common.Address, escrowID *big.Int) (bool, error) {

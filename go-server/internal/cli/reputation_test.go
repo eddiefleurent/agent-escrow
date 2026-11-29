@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,8 +28,29 @@ func TestReputationGetRejectsInvalidRole(t *testing.T) {
 	}
 }
 
+func TestReputationSyncDoesNotForwardCredentialAcrossRedirect(t *testing.T) {
+	token := strings.Repeat("s", 32)
+	t.Setenv("ESCROW_ADMIN_TOKEN", token)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/escrows/23/sync-reputation" {
+			t.Errorf("followed redirect to %s", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			t.Error("missing operator credential on sync request")
+		}
+		http.Redirect(w, r, "/untrusted", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	_, _, err := runCLI(t, server.URL, "reputation", "sync", "23")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTemporaryRedirect {
+		t.Fatalf("expected redirect to stop, got %v", err)
+	}
+}
+
 func TestReputationSyncPostsToEscrowEndpoint(t *testing.T) {
-	t.Parallel()
+	token := strings.Repeat("s", 32)
+	t.Setenv("ESCROW_ADMIN_TOKEN", token)
 
 	requests := make(chan *http.Request, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +70,9 @@ func TestReputationSyncPostsToEscrowEndpoint(t *testing.T) {
 	}
 
 	req := <-requests
+	if req.Header.Get("Authorization") != "Bearer "+token {
+		t.Fatal("reputation sync did not include the configured operator credential")
+	}
 	if req.Method != http.MethodPost || req.URL.Path != "/api/v1/escrows/23/sync-reputation" {
 		t.Fatalf("unexpected request: %s %s", req.Method, req.URL.Path)
 	}
