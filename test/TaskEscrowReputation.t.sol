@@ -2,364 +2,439 @@
 pragma solidity ^0.8.34;
 
 import {BaseEscrowTest} from "./BaseEscrowTest.sol";
-import {TaskEscrowFactory} from "../src/TaskEscrowFactory.sol";
 import {TaskEscrow} from "../src/TaskEscrow.sol";
+import {TaskEscrowFactory} from "../src/TaskEscrowFactory.sol";
+import {Vm} from "forge-std/Vm.sol";
+
+contract SyncProbeWorker {
+    TaskEscrowFactory private factory;
+    TaskEscrow private escrow;
+    uint256 private escrowId;
+
+    bool public attemptedSync;
+    bool public syncSucceeded;
+    bool public observedNotReady;
+    uint8 public observedOutcome;
+
+    function configure(TaskEscrowFactory factory_, TaskEscrow escrow_, uint256 escrowId_) external {
+        factory = factory_;
+        escrow = escrow_;
+        escrowId = escrowId_;
+    }
+
+    function submit(TaskEscrow escrow_) external {
+        escrow_.submit(keccak256("probe"), "ipfs://probe", bytes32(0));
+    }
+
+    receive() external payable {
+        attemptedSync = true;
+        observedOutcome = escrow.terminalOutcome();
+        try factory.syncOutcome(escrowId) {
+            syncSucceeded = true;
+        } catch (bytes memory revertData) {
+            if (revertData.length >= 4) {
+                bytes4 selector;
+                assembly {
+                    selector := mload(add(revertData, 32))
+                }
+                observedNotReady = selector == TaskEscrowFactory.OutcomeNotReady.selector;
+            }
+        }
+    }
+}
+
+contract RejectingWorker {
+    function submit(TaskEscrow escrow_) external {
+        escrow_.submit(keccak256("rejecting"), "ipfs://rejecting", bytes32(0));
+    }
+
+    receive() external payable {
+        revert();
+    }
+}
 
 contract TaskEscrowReputationTest is BaseEscrowTest {
-    address internal backupWorker = makeAddr("backupWorker");
+    uint8 private constant COMPLETED = 1;
+    uint8 private constant DISPUTED = 2;
+    uint8 private constant FAILED = 3;
 
     function setUp() public override {
         super.setUp();
         vm.deal(buyer, 100 ether);
         vm.deal(worker, 10 ether);
-        vm.deal(backupWorker, 10 ether);
+        vm.deal(backup, 10 ether);
     }
 
-    function _createEscrow() internal returns (uint256 escrowId, TaskEscrow escrow) {
+    function testApprovalDoesNotDependOnFactoryAndSyncRecordsCompleted() public {
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(_defaultParams());
+        _fundAndSubmit(escrow);
+
+        uint256 snapshotId = vm.snapshotState();
+        // Runtime bytecode that always reverts: PUSH1 0, PUSH1 0, REVERT.
+        vm.etch(address(factory), hex"60006000fd");
+        _approve(escrow);
+
+        assertEq(escrow.terminalOutcome(), COMPLETED);
+        assertEq(uint256(escrow.status()), uint256(TaskEscrow.Status.Settled));
+        assertTrue(vm.revertToState(snapshotId));
+
+        vm.expectEmit(false, false, false, true, address(escrow));
+        emit TaskEscrow.OutcomeReady(COMPLETED);
+        _approve(escrow);
+        assertEq(escrow.terminalOutcome(), COMPLETED);
+        assertEq(escrow.terminalOutcomeAt(), uint40(block.timestamp));
+        assertEq(uint256(escrow.status()), uint256(TaskEscrow.Status.Settled));
+        _assertWorkerReputation(worker, 0, 0, 0);
+        _assertBuyerReputation(0, 0, 0);
+
         vm.prank(address(0xBEEF));
-        (escrowId,) = factory.createEscrow(_defaultParams());
-        escrow = TaskEscrow(factory.escrowById(escrowId));
+        factory.syncOutcome(escrowId);
+        assertTrue(factory.outcomeRecorded(escrowId));
+        _assertWorkerReputation(worker, 1, 0, 0);
+        _assertBuyerReputation(1, 0, 0);
     }
 
-    function _createStakedEscrow() internal returns (uint256 escrowId, TaskEscrow escrow) {
-        TaskEscrowFactory.CreateParams memory params = _defaultParams();
-        params.workerStake = STAKE;
-        vm.prank(address(0xBEEF));
-        (escrowId,) = factory.createEscrow(params);
-        escrow = TaskEscrow(factory.escrowById(escrowId));
-    }
-
-    function _createBackupEscrow() internal returns (uint256 escrowId, TaskEscrow escrow) {
-        TaskEscrowFactory.CreateParams memory params = _defaultParams();
-        params.backupWorker = backupWorker;
-        params.backupDeadlineExtension = 3 days;
-        vm.prank(address(0xBEEF));
-        (escrowId,) = factory.createEscrow(params);
-        escrow = TaskEscrow(factory.escrowById(escrowId));
-    }
-
-    // ── Happy path: approval ──
-
-    function testApprovalRecordsCompleted() public {
-        (, TaskEscrow escrow) = _createEscrow();
-
-        vm.prank(buyer);
-        escrow.fund{value: AMOUNT}();
-        vm.prank(worker);
-        escrow.submit(keccak256("sub"), "ipfs://sub", bytes32(0));
-        vm.prank(buyer);
-        escrow.approveByBuyer();
-
-        (uint32 wc, uint32 wd, uint32 wf) = factory.getWorkerReputation(worker);
-        assertEq(wc, 1, "worker completed");
-        assertEq(wd, 0, "worker disputed");
-        assertEq(wf, 0, "worker failed");
-
-        (uint32 bc, uint32 bd, uint32 bf) = factory.getBuyerReputation(buyer);
-        assertEq(bc, 1, "buyer completed");
-        assertEq(bd, 0, "buyer disputed");
-        assertEq(bf, 0, "buyer failed");
-    }
-
-    function testApprovalByVerifierRecordsCompleted() public {
-        (, TaskEscrow escrow) = _createEscrow();
-
-        vm.prank(buyer);
-        escrow.fund{value: AMOUNT}();
-        vm.prank(worker);
-        escrow.submit(keccak256("sub"), "ipfs://sub", bytes32(0));
+    function testVerifierApprovalPublishesCompletedForSeparateSync() public {
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(_defaultParams());
+        _fundAndSubmit(escrow);
         vm.prank(verifier);
         escrow.castVerifierVote(true, "");
 
-        (uint32 wc,,) = factory.getWorkerReputation(worker);
-        assertEq(wc, 1);
-        (uint32 bc,,) = factory.getBuyerReputation(buyer);
-        assertEq(bc, 1);
+        assertEq(escrow.terminalOutcome(), COMPLETED);
+        _assertWorkerReputation(worker, 0, 0, 0);
+        _assertBuyerReputation(0, 0, 0);
+        factory.syncOutcome(escrowId);
+        _assertWorkerReputation(worker, 1, 0, 0);
+        _assertBuyerReputation(1, 0, 0);
     }
 
-    // ── Dispute resolution ──
+    function testOutcomeRecordedEventsAreEmittedOnlyDuringSync() public {
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(_defaultParams());
+        _fundAndSubmit(escrow);
+        _approve(escrow);
+        uint64 publishedAt = uint64(block.timestamp);
+        _assertWorkerReputation(worker, 0, 0, 0);
 
-    function testDisputeResolutionRecordsDisputed() public {
-        (, TaskEscrow escrow) = _createEscrow();
-
-        vm.prank(buyer);
-        escrow.fund{value: AMOUNT}();
-        vm.prank(worker);
-        escrow.submit(keccak256("sub"), "ipfs://sub", bytes32(0));
-        vm.prank(buyer);
-        escrow.dispute("ipfs://reason");
-        vm.prank(arbitrator);
-        escrow.resolveDispute(5000, "ipfs://resolution");
-
-        (uint32 wc, uint32 wd, uint32 wf) = factory.getWorkerReputation(worker);
-        assertEq(wc, 0);
-        assertEq(wd, 1, "worker disputed");
-        assertEq(wf, 0);
-
-        (uint32 bc, uint32 bd, uint32 bf) = factory.getBuyerReputation(buyer);
-        assertEq(bc, 0);
-        assertEq(bd, 1, "buyer disputed");
-        assertEq(bf, 0);
+        vm.warp(block.timestamp + 100);
+        vm.expectEmit(true, true, false, true, address(factory));
+        emit TaskEscrowFactory.OutcomeRecorded(escrowId, worker, "worker", "completed", publishedAt);
+        vm.expectEmit(true, true, false, true, address(factory));
+        emit TaskEscrowFactory.OutcomeRecorded(escrowId, buyer, "buyer", "completed", publishedAt);
+        factory.syncOutcome(escrowId);
     }
 
-    // ── Timeout refund ──
+    function testReputationAccumulatesAcrossExplicitSyncs() public {
+        (uint256 firstId, TaskEscrow first) = _createWithId(_defaultParams());
+        _fundAndSubmit(first);
+        _approve(first);
+        factory.syncOutcome(firstId);
 
-    function testTimeoutRefundRecordsFailed() public {
-        (, TaskEscrow escrow) = _createEscrow();
+        (uint256 secondId, TaskEscrow second) = _createWithId(_defaultParams());
+        _fundAndSubmit(second);
+        vm.prank(verifier);
+        second.castVerifierVote(true, "");
+        factory.syncOutcome(secondId);
 
-        vm.prank(buyer);
-        escrow.fund{value: AMOUNT}();
+        (uint256 thirdId, TaskEscrow third) = _createWithId(_defaultParams());
+        _fundAndSubmit(third);
+        _dispute(third);
+        _resolve(third, 5_000);
+        factory.syncOutcome(thirdId);
 
-        vm.warp(block.timestamp + 8 days);
+        _assertWorkerReputation(worker, 2, 1, 0);
+        _assertBuyerReputation(2, 1, 0);
+    }
 
+    function testThirdPartyRepeatedSyncRecordsCountersAndEventsOnlyOnce() public {
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(_defaultParams());
+        _fundAndSubmit(escrow);
+        _approve(escrow);
+
+        vm.recordLogs();
+        vm.prank(address(0xBEEF));
+        factory.syncOutcome(escrowId);
+        vm.prank(address(0xCAFE));
+        factory.syncOutcome(escrowId);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        uint256 outcomeEvents;
+        bytes32 outcomeRecordedTopic = keccak256("OutcomeRecorded(uint256,address,string,string,uint64)");
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].topics.length > 0 && logs[i].topics[0] == outcomeRecordedTopic) outcomeEvents++;
+        }
+        assertEq(outcomeEvents, 2);
+        _assertWorkerReputation(worker, 1, 0, 0);
+        _assertBuyerReputation(1, 0, 0);
+    }
+
+    function testUnregisteredIdAndUnsetOutcomeCannotBeSynchronized() public {
+        vm.expectRevert(TaskEscrowFactory.NotRegisteredEscrow.selector);
+        factory.syncOutcome(999);
+
+        (uint256 escrowId,) = _createWithId(_defaultParams());
+        vm.expectRevert(TaskEscrowFactory.OutcomeNotReady.selector);
+        factory.syncOutcome(escrowId);
+        assertFalse(factory.outcomeRecorded(escrowId));
+    }
+
+    function testCreatedAndFundedStatesCannotPoisonLaterSync() public {
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(_defaultParams());
+
+        vm.expectRevert(TaskEscrowFactory.OutcomeNotReady.selector);
+        factory.syncOutcome(escrowId);
+        _fund(escrow);
+        vm.expectRevert(TaskEscrowFactory.OutcomeNotReady.selector);
+        factory.syncOutcome(escrowId);
+        _submit(escrow);
+        vm.expectRevert(TaskEscrowFactory.OutcomeNotReady.selector);
+        factory.syncOutcome(escrowId);
+        assertFalse(factory.outcomeRecorded(escrowId));
+
+        _approve(escrow);
+        factory.syncOutcome(escrowId);
+        assertTrue(factory.outcomeRecorded(escrowId));
+        _assertWorkerReputation(worker, 1, 0, 0);
+    }
+
+    function testDisputeSettlementPublishesCanonicalOutcomeBeforeSync() public {
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(_defaultParams());
+        _fundAndSubmit(escrow);
+        _dispute(escrow);
+        _resolve(escrow, 5_000);
+
+        assertEq(escrow.terminalOutcome(), DISPUTED);
+        _assertWorkerReputation(worker, 0, 0, 0);
+        _assertBuyerReputation(0, 0, 0);
+        factory.syncOutcome(escrowId);
+        _assertWorkerReputation(worker, 0, 1, 0);
+        _assertBuyerReputation(0, 1, 0);
+    }
+
+    function testSubmissionTimeoutPublishesFailedOutcomeAndSyncsSeparately() public {
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(_defaultParams());
+        _fund(escrow);
+        vm.warp(block.timestamp + DEFAULT_DEADLINE + 1);
         vm.prank(buyer);
         escrow.claimTimeoutRefund();
 
-        (, uint32 wd, uint32 wf) = factory.getWorkerReputation(worker);
-        assertEq(wd, 0);
-        assertEq(wf, 1, "worker failed");
-
-        (, uint32 bd, uint32 bf) = factory.getBuyerReputation(buyer);
-        assertEq(bd, 0);
-        assertEq(bf, 1, "buyer failed");
+        assertEq(escrow.terminalOutcome(), FAILED);
+        _assertWorkerReputation(worker, 0, 0, 0);
+        factory.syncOutcome(escrowId);
+        _assertWorkerReputation(worker, 0, 0, 1);
+        _assertBuyerReputation(0, 0, 1);
     }
 
-    // ── Arbitrator timeout ──
-
-    function testArbitratorTimeoutRecordsDisputed() public {
-        (, TaskEscrow escrow) = _createEscrow();
-
-        vm.prank(buyer);
-        escrow.fund{value: AMOUNT}();
-        vm.prank(worker);
-        escrow.submit(keccak256("sub"), "ipfs://sub", bytes32(0));
-        vm.prank(buyer);
-        escrow.dispute("ipfs://reason");
-
+    function testArbitratorTimeoutPublishesDisputedOutcomeAndSyncsSeparately() public {
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(_defaultParams());
+        _fundAndSubmit(escrow);
+        _dispute(escrow);
         vm.warp(block.timestamp + ARB_TIMEOUT + 1);
-
         vm.prank(buyer);
         escrow.claimArbitratorTimeout();
 
-        (, uint32 wd, uint32 wf) = factory.getWorkerReputation(worker);
-        assertEq(wd, 1, "worker disputed after arb timeout");
-        assertEq(wf, 0);
-
-        (, uint32 bd, uint32 bf) = factory.getBuyerReputation(buyer);
-        assertEq(bd, 1, "buyer disputed after arb timeout");
-        assertEq(bf, 0);
+        assertEq(escrow.terminalOutcome(), DISPUTED);
+        _assertWorkerReputation(worker, 0, 0, 0);
+        factory.syncOutcome(escrowId);
+        _assertWorkerReputation(worker, 0, 1, 0);
+        _assertBuyerReputation(0, 1, 0);
     }
 
-    // ── Cancel before funding ──
-
-    function testCancelBeforeFundingNoReputation() public {
-        (, TaskEscrow escrow) = _createEscrow();
-
+    function testCreatedCancellationAndCreatedEmergencyCancellationPublishNoOutcome() public {
+        (uint256 cancelId, TaskEscrow cancelled) = _createWithId(_defaultParams());
         vm.prank(buyer);
-        escrow.cancelBeforeFunding();
+        cancelled.cancelBeforeFunding();
+        assertEq(uint256(cancelled.status()), uint256(TaskEscrow.Status.Cancelled));
+        assertEq(cancelled.terminalOutcome(), 0);
+        vm.expectRevert(TaskEscrowFactory.OutcomeNotReady.selector);
+        factory.syncOutcome(cancelId);
 
-        (uint32 wc, uint32 wd, uint32 wf) = factory.getWorkerReputation(worker);
-        assertEq(wc, 0, "worker completed unchanged");
-        assertEq(wd, 0, "worker disputed unchanged");
-        assertEq(wf, 0, "worker failed unchanged");
-
-        (uint32 bc, uint32 bd, uint32 bf) = factory.getBuyerReputation(buyer);
-        assertEq(bc, 0, "buyer completed unchanged");
-        assertEq(bd, 0, "buyer disputed unchanged");
-        assertEq(bf, 0, "buyer failed unchanged");
+        (uint256 emergencyId, TaskEscrow emergencyCancelled) = _createWithId(_defaultParams());
+        vm.prank(owner);
+        factory.freezeEscrow(emergencyId);
+        vm.prank(owner);
+        factory.emergencyResolve(emergencyId, 0);
+        assertEq(uint256(emergencyCancelled.status()), uint256(TaskEscrow.Status.Cancelled));
+        assertEq(emergencyCancelled.terminalOutcome(), 0);
+        vm.expectRevert(TaskEscrowFactory.OutcomeNotReady.selector);
+        factory.syncOutcome(emergencyId);
     }
 
-    // ── Backup activation + completion ──
+    function testFundedEmergencyResolutionPublishesDisputedOutcome() public {
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(_defaultParams());
+        _fund(escrow);
+        vm.prank(owner);
+        factory.freezeEscrow(escrowId);
+        vm.prank(owner);
+        factory.emergencyResolve(escrowId, 5_000);
 
-    function testBackupWorkerGetsReputation() public {
-        (, TaskEscrow escrow) = _createBackupEscrow();
-
-        vm.prank(buyer);
-        escrow.fund{value: AMOUNT}();
-
-        // Primary worker misses deadline
-        vm.warp(block.timestamp + 8 days);
-
-        vm.prank(buyer);
-        escrow.activateBackup();
-
-        // Backup worker submits and gets approved
-        vm.prank(backupWorker);
-        escrow.submit(keccak256("backup-sub"), "ipfs://backup-sub", bytes32(0));
-        vm.prank(buyer);
-        escrow.approveByBuyer();
-
-        // Backup worker gets completed reputation
-        (uint32 bwc,,) = factory.getWorkerReputation(backupWorker);
-        assertEq(bwc, 1, "backup worker completed");
-
-        // Original worker gets failed reputation (defaulted)
-        (,, uint32 owf) = factory.getWorkerReputation(worker);
-        assertEq(owf, 1, "original worker failed");
-
-        // Buyer gets completed
-        (uint32 bc,,) = factory.getBuyerReputation(buyer);
-        assertEq(bc, 1, "buyer completed");
+        assertEq(escrow.terminalOutcome(), DISPUTED);
+        _assertWorkerReputation(worker, 0, 0, 0);
+        factory.syncOutcome(escrowId);
+        _assertWorkerReputation(worker, 0, 1, 0);
     }
 
-    // ── Spoofing prevention ──
+    function testMilestonePartialProgressHasNoTerminalOutcomeUntilFinalMilestone() public {
+        TaskEscrowFactory.CreateParams memory params =
+            _withMilestones(_defaultParams(), 2, AMOUNT / 2, DEFAULT_DEADLINE);
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(params);
+        _fund(escrow);
+        _submitMs(escrow, 0);
+        _approveMs(escrow, 0);
 
-    function testNonEscrowCannotRecordOutcome() public {
-        vm.expectRevert(TaskEscrowFactory.NotRegisteredEscrow.selector);
-        factory.recordOutcome(1);
+        assertEq(escrow.terminalOutcome(), 0);
+        vm.expectRevert(TaskEscrowFactory.OutcomeNotReady.selector);
+        factory.syncOutcome(escrowId);
+        assertFalse(factory.outcomeRecorded(escrowId));
+
+        _submitMs(escrow, 1);
+        vm.expectRevert(TaskEscrowFactory.OutcomeNotReady.selector);
+        factory.syncOutcome(escrowId);
+        _approveMs(escrow, 1);
+        assertEq(escrow.terminalOutcome(), COMPLETED);
+        factory.syncOutcome(escrowId);
+        _assertWorkerReputation(worker, 1, 0, 0);
     }
 
-    function testInvalidOutcomeReverts() public {
-        (, TaskEscrow escrow) = _createEscrow();
-
-        // Call from the escrow address (which is registered)
-        vm.prank(address(escrow));
-        vm.expectRevert(TaskEscrowFactory.InvalidOutcome.selector);
-        factory.recordOutcome(0);
-
-        vm.prank(address(escrow));
-        vm.expectRevert(TaskEscrowFactory.InvalidOutcome.selector);
-        factory.recordOutcome(4);
-    }
-
-    // ── Accumulation across multiple escrows ──
-
-    function testReputationAccumulates() public {
-        // First escrow: approved
-        (, TaskEscrow escrow1) = _createEscrow();
-        vm.prank(buyer);
-        escrow1.fund{value: AMOUNT}();
-        vm.prank(worker);
-        escrow1.submit(keccak256("sub1"), "ipfs://sub1", bytes32(0));
-        vm.prank(buyer);
-        escrow1.approveByBuyer();
-
-        // Second escrow: approved
-        (, TaskEscrow escrow2) = _createEscrow();
-        vm.prank(buyer);
-        escrow2.fund{value: AMOUNT}();
-        vm.prank(worker);
-        escrow2.submit(keccak256("sub2"), "ipfs://sub2", bytes32(0));
-        vm.prank(verifier);
-        escrow2.castVerifierVote(true, "");
-
-        // Third escrow: disputed
-        (, TaskEscrow escrow3) = _createEscrow();
-        vm.prank(buyer);
-        escrow3.fund{value: AMOUNT}();
-        vm.prank(worker);
-        escrow3.submit(keccak256("sub3"), "ipfs://sub3", bytes32(0));
-        vm.prank(buyer);
-        escrow3.dispute("ipfs://reason");
-        vm.prank(arbitrator);
-        escrow3.resolveDispute(5000, "ipfs://resolution");
-
-        (uint32 wc, uint32 wd, uint32 wf) = factory.getWorkerReputation(worker);
-        assertEq(wc, 2, "worker completed twice");
-        assertEq(wd, 1, "worker disputed once");
-        assertEq(wf, 0);
-
-        (uint32 bc, uint32 bd,) = factory.getBuyerReputation(buyer);
-        assertEq(bc, 2, "buyer completed twice");
-        assertEq(bd, 1, "buyer disputed once");
-    }
-
-    // ── OutcomeRecorded events ──
-
-    function testOutcomeRecordedEventsEmitted() public {
-        (uint256 escrowId, TaskEscrow escrow) = _createEscrow();
-
-        vm.prank(buyer);
-        escrow.fund{value: AMOUNT}();
-        vm.prank(worker);
-        escrow.submit(keccak256("sub"), "ipfs://sub", bytes32(0));
-
-        vm.expectEmit(true, true, false, true, address(factory));
-        emit TaskEscrowFactory.OutcomeRecorded(escrowId, worker, "worker", "completed");
-        vm.expectEmit(true, true, false, true, address(factory));
-        emit TaskEscrowFactory.OutcomeRecorded(escrowId, buyer, "buyer", "completed");
-
-        vm.prank(buyer);
-        escrow.approveByBuyer();
-    }
-
-    // ── Milestone escrow: all approved -> Completed ──
-
-    function testMilestoneAllApprovedRecordsCompleted() public {
-        TaskEscrowFactory.CreateMilestoneParams[] memory ms = new TaskEscrowFactory.CreateMilestoneParams[](2);
-        ms[0] = TaskEscrowFactory.CreateMilestoneParams({
-            amount: 0.5 ether, submissionDeadline: uint64(block.timestamp + 7 days)
-        });
-        ms[1] = TaskEscrowFactory.CreateMilestoneParams({
-            amount: 0.5 ether, submissionDeadline: uint64(block.timestamp + 14 days)
-        });
-
-        TaskEscrowFactory.CreateParams memory params = _defaultParams();
-        params.submissionDeadline = uint64(block.timestamp + 14 days);
-        params.milestones = ms;
-        vm.prank(address(0xBEEF));
-        (uint256 escrowId,) = factory.createEscrow(params);
-        TaskEscrow escrow = TaskEscrow(factory.escrowById(escrowId));
-
-        vm.prank(buyer);
-        escrow.fund{value: AMOUNT}();
-
-        // Approve milestone 0
-        vm.prank(worker);
-        escrow.submitMilestone(0, keccak256("ms0"), "ipfs://ms0", bytes32(0));
-        vm.prank(buyer);
-        escrow.approveMilestoneByBuyer(0);
-
-        // Approve milestone 1
-        vm.prank(worker);
-        escrow.submitMilestone(1, keccak256("ms1"), "ipfs://ms1", bytes32(0));
-        vm.prank(buyer);
-        escrow.approveMilestoneByBuyer(1);
-
-        (uint32 wc, uint32 wd, uint32 wf) = factory.getWorkerReputation(worker);
-        assertEq(wc, 1, "worker completed");
-        assertEq(wd, 0);
-        assertEq(wf, 0);
-    }
-
-    // ── Milestone escrow: abort after failure -> Disputed (mixed) ──
-
-    function testMilestoneAbortRecordsDisputed() public {
-        TaskEscrowFactory.CreateMilestoneParams[] memory ms = new TaskEscrowFactory.CreateMilestoneParams[](2);
-        ms[0] = TaskEscrowFactory.CreateMilestoneParams({
-            amount: 0.5 ether, submissionDeadline: uint64(block.timestamp + 7 days)
-        });
-        ms[1] = TaskEscrowFactory.CreateMilestoneParams({
-            amount: 0.5 ether, submissionDeadline: uint64(block.timestamp + 14 days)
-        });
-
-        TaskEscrowFactory.CreateParams memory params = _defaultParams();
-        params.submissionDeadline = uint64(block.timestamp + 14 days);
-        params.milestones = ms;
-        vm.prank(address(0xBEEF));
-        (uint256 escrowId,) = factory.createEscrow(params);
-        TaskEscrow escrow = TaskEscrow(factory.escrowById(escrowId));
-
-        vm.prank(buyer);
-        escrow.fund{value: AMOUNT}();
-
-        // Approve milestone 0
-        vm.prank(worker);
-        escrow.submitMilestone(0, keccak256("ms0"), "ipfs://ms0", bytes32(0));
-        vm.prank(buyer);
-        escrow.approveMilestoneByBuyer(0);
-
-        // Timeout milestone 1
-        vm.warp(block.timestamp + 15 days);
+    function testMilestoneMixedOutcomesPublishDisputedAndRecordOnlyAfterSync() public {
+        TaskEscrowFactory.CreateParams memory params =
+            _withMilestones(_defaultParams(), 2, AMOUNT / 2, DEFAULT_DEADLINE);
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(params);
+        _fund(escrow);
+        _submitMs(escrow, 0);
+        _approveMs(escrow, 0);
+        vm.warp(uint256(params.submissionDeadline) + 1);
         vm.prank(buyer);
         escrow.claimMilestoneTimeoutRefund(1);
 
-        // Abort remaining (none left, but escrow reaches terminal)
-        // The escrow should already be settled since all milestones are terminal
+        assertEq(escrow.terminalOutcome(), DISPUTED);
+        _assertWorkerReputation(worker, 0, 0, 0);
+        factory.syncOutcome(escrowId);
+        _assertWorkerReputation(worker, 0, 1, 0);
+        _assertBuyerReputation(0, 1, 0);
+    }
 
-        (uint32 wc, uint32 wd, uint32 wf) = factory.getWorkerReputation(worker);
-        assertEq(wc, 0);
-        assertEq(wd, 1, "worker disputed (mixed outcome)");
-        assertEq(wf, 0);
+    function testAllCancelledMilestonesPublishFailedOutcome() public {
+        TaskEscrowFactory.CreateParams memory params =
+            _withMilestones(_defaultParams(), 2, AMOUNT / 2, DEFAULT_DEADLINE);
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(params);
+        _fund(escrow);
+        vm.warp(uint256(params.submissionDeadline) + 1);
+        vm.startPrank(buyer);
+        escrow.claimMilestoneTimeoutRefund(0);
+        escrow.claimMilestoneTimeoutRefund(1);
+        vm.stopPrank();
+
+        assertEq(escrow.terminalOutcome(), FAILED);
+        _assertWorkerReputation(worker, 0, 0, 0);
+        factory.syncOutcome(escrowId);
+        _assertWorkerReputation(worker, 0, 0, 1);
+        _assertBuyerReputation(0, 0, 1);
+    }
+
+    function testAbortRemainingRejectsUnresolvedDisputeWithoutPublishingOutcome() public {
+        TaskEscrowFactory.CreateParams memory params =
+            _withMilestones(_defaultParams(), 2, AMOUNT / 2, DEFAULT_DEADLINE);
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(params);
+        _fund(escrow);
+        vm.warp(uint256(params.milestones[0].submissionDeadline) + 1);
+        vm.prank(buyer);
+        escrow.claimMilestoneTimeoutRefund(0);
+        _submitMs(escrow, 1);
+        _disputeMs(escrow, 1);
+
+        vm.expectRevert(TaskEscrow.InvalidState.selector);
+        vm.prank(buyer);
+        escrow.abortRemainingMilestones();
+
+        assertEq(uint256(escrow.status()), uint256(TaskEscrow.Status.Funded));
+        assertEq(escrow.terminalOutcome(), 0);
+        assertEq(uint256(_milestoneStatus(escrow, 1)), uint256(TaskEscrow.MilestoneStatus.Disputed));
+        assertFalse(factory.outcomeRecorded(escrowId));
+        assertEq(address(escrow).balance, AMOUNT / 2);
+    }
+
+    function testDelayedBackupSyncCreditsBackupBuyerAndOriginalFailureOnce() public {
+        TaskEscrowFactory.CreateParams memory params = _withBackup(_defaultParams());
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(params);
+        _fund(escrow);
+        vm.warp(block.timestamp + DEFAULT_DEADLINE + 1);
+        vm.prank(buyer);
+        escrow.activateBackup();
+        _submit(escrow);
+        _approve(escrow);
+
+        assertEq(escrow.terminalOutcome(), COMPLETED);
+        _assertWorkerReputation(backup, 0, 0, 0);
+        _assertWorkerReputation(worker, 0, 0, 0);
+        _assertBuyerReputation(0, 0, 0);
+        vm.prank(address(0xBEEF));
+        factory.syncOutcome(escrowId);
+        vm.prank(address(0xCAFE));
+        factory.syncOutcome(escrowId);
+        _assertWorkerReputation(backup, 1, 0, 0);
+        _assertWorkerReputation(worker, 0, 0, 1);
+        _assertBuyerReputation(1, 0, 0);
+    }
+
+    function testPayoutRecipientCanAttemptSyncBeforeOutcomePublication() public {
+        SyncProbeWorker recipient = new SyncProbeWorker();
+        TaskEscrowFactory.CreateParams memory params = _defaultParams();
+        params.worker = address(recipient);
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(params);
+        recipient.configure(factory, escrow, escrowId);
+        _fund(escrow);
+        recipient.submit(escrow);
+
+        vm.prank(buyer);
+        escrow.approveByBuyer();
+
+        assertTrue(recipient.attemptedSync());
+        assertFalse(recipient.syncSucceeded());
+        assertTrue(recipient.observedNotReady());
+        assertEq(recipient.observedOutcome(), 0);
+        assertEq(escrow.terminalOutcome(), COMPLETED);
+        assertFalse(factory.outcomeRecorded(escrowId));
+        factory.syncOutcome(escrowId);
+        assertTrue(factory.outcomeRecorded(escrowId));
+    }
+
+    function testTransferFailureRollsBackTerminalOutcome() public {
+        RejectingWorker recipient = new RejectingWorker();
+        TaskEscrowFactory.CreateParams memory params = _defaultParams();
+        params.worker = address(recipient);
+        (uint256 escrowId, TaskEscrow escrow) = _createWithId(params);
+        _fund(escrow);
+        recipient.submit(escrow);
+
+        vm.expectRevert();
+        vm.prank(buyer);
+        escrow.approveByBuyer();
+
+        assertEq(escrow.terminalOutcome(), 0);
+        assertEq(uint256(escrow.status()), uint256(TaskEscrow.Status.Submitted));
+        assertFalse(factory.outcomeRecorded(escrowId));
+        _assertBuyerReputation(0, 0, 0);
+    }
+
+    function _assertWorkerReputation(address account, uint32 completed, uint32 disputed, uint32 failed) private view {
+        (uint32 actualCompleted, uint32 actualDisputed, uint32 actualFailed) = factory.getWorkerReputation(account);
+        assertEq(actualCompleted, completed);
+        assertEq(actualDisputed, disputed);
+        assertEq(actualFailed, failed);
+    }
+
+    function _milestoneStatus(TaskEscrow escrow, uint256 index)
+        private
+        view
+        returns (TaskEscrow.MilestoneStatus status)
+    {
+        (,,,,,,,,, status,) = escrow.milestones(index);
+    }
+
+    function _assertBuyerReputation(uint32 completed, uint32 disputed, uint32 failed) private view {
+        (uint32 actualCompleted, uint32 actualDisputed, uint32 actualFailed) = factory.getBuyerReputation(buyer);
+        assertEq(actualCompleted, completed);
+        assertEq(actualDisputed, disputed);
+        assertEq(actualFailed, failed);
     }
 }

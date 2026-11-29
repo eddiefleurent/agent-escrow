@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/eddiefleurent/agent-escrow/go-server/internal/authz"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/chain"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/config"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/decomposition"
@@ -47,7 +48,9 @@ func Serve(ctx context.Context, db *storage.DB, chainClient chain.ChainClient, i
 
 	s.registerTools(srv)
 
-	return srv.Run(ctx, &mcp.StdioTransport{})
+	// Access to this operator-launched stdio process authorizes its attached
+	// client to spend the configured signing wallet's gas.
+	return srv.Run(authz.WithOperator(ctx), &mcp.StdioTransport{})
 }
 
 func (s *Server) decompositionService() *decomposition.Service {

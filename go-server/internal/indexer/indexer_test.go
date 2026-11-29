@@ -3,12 +3,15 @@ package indexer
 import (
 	"context"
 	"errors"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/chain"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/storage"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 )
 
 const testPollInterval = 10 * time.Millisecond
@@ -28,6 +31,41 @@ func setupTest(t *testing.T, opts ...Option) (*Indexer, *chain.MockClient) {
 	opts = append([]Option{WithPollInterval(testPollInterval)}, opts...)
 	idx := New(db, mock, "0x0000000000000000000000000000000000000000", opts...)
 	return idx, mock
+}
+
+func TestHandleOutcomeRecordedUsesSettlementPublicationTime(t *testing.T) {
+	idx, _ := setupTest(t)
+	participant := common.HexToAddress("0x1000000000000000000000000000000000000001")
+	publishedAt := uint64(1700000000)
+	data, err := chain.FactoryABI.Events["OutcomeRecorded"].Inputs.NonIndexed().Pack("worker", "completed", publishedAt)
+	if err != nil {
+		t.Fatalf("pack outcome recorded: %v", err)
+	}
+	log := types.Log{
+		Topics: []common.Hash{
+			chain.FactoryABI.Events["OutcomeRecorded"].ID,
+			common.BigToHash(big.NewInt(7)),
+			common.BytesToHash(participant.Bytes()),
+		},
+		Data:        data,
+		TxHash:      common.HexToHash("0xabc"),
+		Index:       3,
+		BlockNumber: 99,
+	}
+
+	if err := idx.handleOutcomeRecorded(context.Background(), log); err != nil {
+		t.Fatalf("handle outcome recorded: %v", err)
+	}
+	events, err := idx.db.ListReputationEvents(context.Background(), participant.Hex(), "worker", 10)
+	if err != nil {
+		t.Fatalf("list reputation events: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("expected one event, got %d", len(events))
+	}
+	if !events[0].OccurredAt.Equal(time.Unix(int64(publishedAt), 0).UTC()) {
+		t.Fatalf("unexpected occurred_at: got %v", events[0].OccurredAt)
+	}
 }
 
 func TestRunOnce_NilChain(t *testing.T) {

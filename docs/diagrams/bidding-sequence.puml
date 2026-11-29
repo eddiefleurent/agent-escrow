@@ -134,11 +134,14 @@ note over Buyer, Chain : Buyer funds escrow (fund or fund_via_mandate) → Worke
 
 == Reputation Update + Damping ==
 
+Buyer -> Server : sync_reputation(escrow_id)\noperator-authorized session, after confirmation
+Server -> Chain : broadcast syncOutcome(escrow_id)
+Chain --> Server : sync tx hash
 Chain -> Server : OutcomeRecorded(participant, role, outcome)
 Server -> DB : Upsert raw counters in reputation
 Server -> DB : Append immutable reputation_events\n(unique by tx_hash + log_index + address + role)
 Server -> Server : Compute damped metrics\n(configurable decay factor)
 Buyer -> Server : get_reputation / GET /api/v1/reputation/{address}
-Server --> Buyer : raw counters + damped metrics
+Server --> Buyer : indexed raw counters + damped metrics\n(may lag sync confirmation)
 
 @enduml

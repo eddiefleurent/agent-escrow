@@ -18,9 +18,15 @@ type ChainClient interface {
 	SendTx(ctx context.Context, to common.Address, data []byte, value *big.Int) (*types.Transaction, error)
 	CallContract(ctx context.Context, to common.Address, data []byte) ([]byte, error)
 	TransactionReceipt(ctx context.Context, txHash common.Hash) (*types.Receipt, error)
+	BroadcastTx(ctx context.Context, tx *types.Transaction) error
+	ReserveTxNonce(ctx context.Context, tx *types.Transaction) error
+	ConfirmedNonce(ctx context.Context, sender common.Address) (uint64, error)
 
 	// High-level escrow operations (V1 single-milestone)
 	CreateEscrow(ctx context.Context, factory common.Address, p CreateEscrowParams) (*types.Transaction, error)
+	SyncOutcome(ctx context.Context, factory common.Address, escrowID *big.Int) (*types.Transaction, error)
+	SyncOutcomeWithRecorder(ctx context.Context, factory common.Address, escrowID *big.Int, record func(*types.Transaction) error) (*types.Transaction, error)
+	OutcomeRecorded(ctx context.Context, factory common.Address, escrowID *big.Int) (bool, error)
 	Fund(ctx context.Context, escrow common.Address, amount *big.Int) (*types.Transaction, error)
 	CancelBeforeFunding(ctx context.Context, escrow common.Address) (*types.Transaction, error)
 	FundWithAuthorization(ctx context.Context, escrow common.Address, from common.Address, validAfter, validBefore *big.Int, nonce [32]byte, v uint8, r, s [32]byte) (*types.Transaction, error)

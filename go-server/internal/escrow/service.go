@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/attestation"
+	"github.com/eddiefleurent/agent-escrow/go-server/internal/authz"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/chain"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/config"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/indexer"
@@ -110,6 +111,11 @@ type CreateEscrowResult struct {
 	EscrowAddress  string
 	ChainEscrowID  int64
 	MilestoneCount int
+}
+
+type SyncReputationResult struct {
+	TxHash          string `json:"tx_hash,omitempty"`
+	AlreadyRecorded bool   `json:"already_recorded"`
 }
 
 type createEscrowIntentMilestone struct {
@@ -592,6 +598,47 @@ func (s *Service) ResolveEscrowID(ctx context.Context, raw string) (*storage.Esc
 		return nil, fmt.Errorf("invalid escrow_id: expected numeric id or 0x address, got %q", raw)
 	}
 	return s.DB.GetEscrow(ctx, id)
+}
+
+func (s *Service) SyncReputation(ctx context.Context, escrow *storage.Escrow) (*SyncReputationResult, error) {
+	if !authz.IsOperator(ctx) {
+		return nil, authz.ErrNotAuthenticated
+	}
+	if escrow == nil {
+		return nil, fmt.Errorf("%w: escrow is required", ErrValidation)
+	}
+	if s.Cfg == nil {
+		return nil, errors.New("factory configuration is required")
+	}
+	if s.Chain == nil {
+		return nil, errors.New("chain client is required")
+	}
+	if s.Cfg.ChainID <= 0 || escrow.ChainID <= 0 || escrow.ChainID != s.Cfg.ChainID {
+		return nil, fmt.Errorf("%w: escrow chain id %d does not match configured chain id %d", ErrValidation, escrow.ChainID, s.Cfg.ChainID)
+	}
+	chainID := s.Chain.ChainID()
+	if chainID == nil || !chainID.IsInt64() || chainID.Int64() != s.Cfg.ChainID {
+		return nil, fmt.Errorf("chain client id %v does not match configured chain id %d", chainID, s.Cfg.ChainID)
+	}
+	factory, err := parseAddress("factory_address", s.Cfg.FactoryAddress)
+	if err != nil {
+		return nil, err
+	}
+	recordFactory, err := parseAddress("escrow.factory_address", escrow.FactoryAddress)
+	if err != nil {
+		return nil, err
+	}
+	if recordFactory != factory {
+		return nil, fmt.Errorf("%w: escrow factory address does not match configured factory", ErrValidation)
+	}
+	if escrow.EscrowID < 0 {
+		return nil, fmt.Errorf("%w: on-chain escrow id must be non-negative", ErrValidation)
+	}
+	if _, err := parseAddress("escrow_address", escrow.EscrowAddress); err != nil {
+		return nil, err
+	}
+
+	return s.syncReputationTransaction(ctx, factory, escrow.EscrowID)
 }
 
 func IsERC20Token(token string) bool {

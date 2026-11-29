@@ -62,9 +62,10 @@ type cdpWebhookEventData struct {
 	Token        string `json:"token,omitempty"`
 
 	// OutcomeRecorded params:
-	Participant string `json:"participant,omitempty"`
-	Role        string `json:"role,omitempty"`
-	Outcome     string `json:"outcome,omitempty"`
+	Participant        string `json:"participant,omitempty"`
+	Role               string `json:"role,omitempty"`
+	Outcome            string `json:"outcome,omitempty"`
+	OutcomePublishedAt string `json:"outcomePublishedAt,omitempty"`
 }
 
 // WebhookHandler handles incoming CDP webhook events for factory contracts.
@@ -315,6 +316,10 @@ func (wh *WebhookHandler) handleOutcomeRecorded(ctx context.Context, data cdpWeb
 	}
 
 	participant := strings.ToLower(common.HexToAddress(data.Participant).Hex())
+	outcomePublishedAt, err := strconv.ParseUint(data.OutcomePublishedAt, 10, 64)
+	if err != nil || outcomePublishedAt == 0 || outcomePublishedAt >= 1<<40 {
+		return fmt.Errorf("OutcomeRecorded: invalid outcomePublishedAt: %q", data.OutcomePublishedAt)
+	}
 
 	slog.InfoContext(ctx, "webhook: outcome recorded",
 		"participant", participant,
@@ -322,6 +327,10 @@ func (wh *WebhookHandler) handleOutcomeRecorded(ctx context.Context, data cdpWeb
 		"outcome", data.Outcome,
 	)
 
+	outcomePublishedAtInt, err := numconv.Uint64ToInt64(outcomePublishedAt, "outcomePublishedAt")
+	if err != nil {
+		return fmt.Errorf("OutcomeRecorded: %w", err)
+	}
 	return wh.idx.DB().RecordReputationOutcome(ctx, &storage.ReputationEvent{
 		Address:     participant,
 		Role:        data.Role,
@@ -329,6 +338,7 @@ func (wh *WebhookHandler) handleOutcomeRecorded(ctx context.Context, data cdpWeb
 		TxHash:      data.TransactionHash,
 		LogIndex:    logIndex,
 		BlockNumber: blockNum,
+		OccurredAt:  time.Unix(outcomePublishedAtInt, 0).UTC(),
 	})
 }
 

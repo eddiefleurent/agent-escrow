@@ -367,14 +367,23 @@ participant "HTTP/MCP Client" as client
 
 worker -> escrow : approve / dispute / timeout
 escrow -> escrow : determine outcome\n(completed / disputed / failed)
-escrow -> factory : recordOutcome(outcome)
-factory -> factory : validate escrow registered
-factory -> factory : update workerReputation mapping
-factory -> factory : update buyerReputation mapping
-factory --> escrow : emit OutcomeRecorded event
-note over factory #C8E6C9 : On-chain reputation counters updated
+escrow -> escrow : store terminalOutcome\n+ emit OutcomeReady after transfers
+note over escrow #FFFDE7 : Settlement does not call the factory.\nA failed transfer leaves outcome unset.
 
-== Off-Chain Indexing (dual-mode) ==
+client -> factory : syncOutcome(escrowId)\nafter settlement confirmation
+factory -> factory : resolve registered escrow
+factory -> escrow : read terminalOutcome()
+alt #E8F5E9 outcome set and not recorded
+  factory -> factory : mark outcomeRecorded\n+ update worker and buyer counters
+  factory --> client : OutcomeRecorded events + tx hash
+else #F5F5F5 already recorded
+  factory --> client : successful no-op; no duplicate event
+else #F5F5F5 outcome unset
+  factory --> client : revert OutcomeNotReady
+end
+note over factory #C8E6C9 : Reputation counters change only in the separate sync transaction.
+
+== Off-Chain Indexing (dual-mode, after sync confirmation) ==
 
 alt #E8F5E9 CDP Webhook (real-time, if configured)
   factory --> "CDP" as cdp ** #FFF3E0 : OutcomeRecorded event

@@ -15,7 +15,7 @@ contract TaskEscrowFactory {
     error Paused();
     error NoPendingTransfer();
     error NotRegisteredEscrow();
-    error InvalidOutcome();
+    error OutcomeNotReady();
     error FrozenAddress();
     error EscrowNotFrozen();
     error InvalidServiceTier();
@@ -57,7 +57,9 @@ contract TaskEscrowFactory {
     event ComplexityFloorUpdated(uint256 oldFloor, uint256 newFloor);
     event FactoryPaused();
     event FactoryUnpaused();
-    event OutcomeRecorded(uint256 indexed escrowId, address indexed participant, string role, string outcome);
+    event OutcomeRecorded(
+        uint256 indexed escrowId, address indexed participant, string role, string outcome, uint64 outcomePublishedAt
+    );
     event AddressFrozen(address indexed target);
     event AddressUnfrozen(address indexed target);
     event EscrowFrozen(uint256 indexed escrowId);
@@ -72,7 +74,7 @@ contract TaskEscrowFactory {
         uint16 redelegationStreak
     );
 
-    // Outcome enum values passed by escrow contracts via recordOutcome().
+    // Canonical terminal outcome values published by escrow contracts.
     uint8 public constant OUTCOME_COMPLETED = 1;
     uint8 public constant OUTCOME_DISPUTED = 2;
     uint8 public constant OUTCOME_FAILED = 3;
@@ -111,6 +113,7 @@ contract TaskEscrowFactory {
 
     mapping(address => ReputationRecord) public workerReputation;
     mapping(address => ReputationRecord) public buyerReputation;
+    mapping(uint256 => bool) public outcomeRecorded;
     mapping(address => uint256) internal escrowToId;
     mapping(uint256 => address) internal escrowBuyer;
     mapping(uint256 => address) internal escrowWorker;
@@ -343,20 +346,22 @@ contract TaskEscrowFactory {
         emit OwnershipTransferred(oldOwner, msg.sender);
     }
 
-    /// @notice Called by a registered escrow contract on terminal state transitions.
-    /// @param outcome 1 = Completed, 2 = Disputed, 3 = Failed
-    function recordOutcome(uint8 outcome) external {
-        uint256 packed = escrowToId[msg.sender];
-        if (packed == 0) revert NotRegisteredEscrow();
-        if (outcome < OUTCOME_COMPLETED || outcome > OUTCOME_FAILED) revert InvalidOutcome();
-
-        uint256 escrowId = packed - 1;
+    /// @notice Permissionlessly synchronize a registered escrow's canonical terminal outcome once.
+    /// @dev Reputation updates run independently of settlement and may be retried after failure.
+    function syncOutcome(uint256 escrowId) external {
+        address escrow = escrowById[escrowId];
+        if (escrow == address(0)) revert NotRegisteredEscrow();
+        if (outcomeRecorded[escrowId]) return;
+        uint8 outcome = TaskEscrow(escrow).terminalOutcome();
+        if (outcome == 0) revert OutcomeNotReady();
+        uint40 outcomePublishedAt = TaskEscrow(escrow).terminalOutcomeAt();
+        outcomeRecorded[escrowId] = true;
         address buyerAddr = escrowBuyer[escrowId];
         address workerAddr = escrowWorker[escrowId];
 
         // The escrow may have activated a backup worker. Read the active worker
         // from the escrow contract so reputation is attributed correctly.
-        address activeWorkerAddr = TaskEscrow(msg.sender).activeWorker();
+        address activeWorkerAddr = TaskEscrow(escrow).activeWorker();
 
         string memory outcomeStr;
         if (outcome == OUTCOME_COMPLETED) {
@@ -373,14 +378,14 @@ contract TaskEscrowFactory {
             buyerReputation[buyerAddr].failed++;
         }
 
-        emit OutcomeRecorded(escrowId, activeWorkerAddr, "worker", outcomeStr);
-        emit OutcomeRecorded(escrowId, buyerAddr, "buyer", outcomeStr);
+        emit OutcomeRecorded(escrowId, activeWorkerAddr, "worker", outcomeStr, outcomePublishedAt);
+        emit OutcomeRecorded(escrowId, buyerAddr, "buyer", outcomeStr, outcomePublishedAt);
 
         // If the active worker differs from the original, also record failure for
         // the original worker (they defaulted, triggering backup activation).
         if (activeWorkerAddr != workerAddr) {
             workerReputation[workerAddr].failed++;
-            emit OutcomeRecorded(escrowId, workerAddr, "worker", "failed");
+            emit OutcomeRecorded(escrowId, workerAddr, "worker", "failed", outcomePublishedAt);
         }
     }
 

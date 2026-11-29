@@ -262,10 +262,11 @@ func TestWebhook_OutcomeRecorded_Processed(t *testing.T) {
 	body := makeCDPPayload(t, "OutcomeRecorded", env.cfg.FactoryAddress,
 		"0xoutcome456",
 		map[string]string{
-			"escrowId":    "1",
-			"participant": "0x1000000000000000000000000000000000000001",
-			"role":        "worker",
-			"outcome":     "completed",
+			"escrowId":           "1",
+			"participant":        "0x1000000000000000000000000000000000000001",
+			"role":               "worker",
+			"outcome":            "completed",
+			"outcomePublishedAt": "1700000000",
 		},
 	)
 
@@ -317,6 +318,9 @@ func TestWebhook_OutcomeRecorded_Processed(t *testing.T) {
 	}
 	if events[0].BlockNumber != 100 {
 		t.Errorf("unexpected block_number: got %v want 100", events[0].BlockNumber)
+	}
+	if !events[0].OccurredAt.Equal(time.Unix(1700000000, 0).UTC()) {
+		t.Errorf("unexpected occurred_at: got %v", events[0].OccurredAt)
 	}
 }
 

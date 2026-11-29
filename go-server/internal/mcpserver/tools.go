@@ -428,8 +428,12 @@ func (s *Server) registerTools(srv *mcp.Server) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_reputation",
-		Description: "Get reputation for an address with both immutable raw counters and damped (decayed) metrics. Paper §4.6: immutable ledger approach with V3 stability damping.",
+		Description: "Get indexed reputation read models for an address with raw counters and damped metrics. After settlement, call sync_reputation and wait for confirmation and event indexing; these views may lag.",
 	}, s.handleGetReputation)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "sync_reputation",
+		Description: "Synchronize a settled escrow's canonical outcome using the operator's gas after settlement confirms. Requires the trusted operator stdio session. Retries reuse a durable pending transaction hash; recorded outcomes return already_recorded. Direct on-chain syncOutcome calls are permissionless and caller-funded.",
+	}, s.handleSyncReputation)
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "mint_dct",
@@ -713,7 +717,7 @@ func (s *Server) handleApproveWork(ctx context.Context, req *mcp.CallToolRequest
 	if err != nil {
 		return textResult(err.Error()), nil, nil
 	}
-	return jsonResult(map[string]any{"tx_hash": txHash, "next_steps": "Check get_reputation to see updated counters once the indexer settles (~15s)."})
+	return jsonResult(map[string]any{"tx_hash": txHash, "next_steps": "If this completes the escrow, call sync_reputation after settlement confirms, then wait for the sync transaction and event indexing before checking get_reputation."})
 }
 
 func (s *Server) handleVerifyAndApprove(ctx context.Context, req *mcp.CallToolRequest, args verifyAndApproveArgs) (*mcp.CallToolResult, any, error) {
@@ -1069,7 +1073,7 @@ func (s *Server) handleGetReputation(ctx context.Context, req *mcp.CallToolReque
 			"address":        addr,
 			"damping_factor": s.cfg.ReputationDampingFactor,
 			"roles":          views,
-			"note":           "No on-chain reputation recorded yet. Reputation counters update after the indexer processes OutcomeRecorded events (~15s after settlement).",
+			"note":           "No indexed reputation recorded yet. After settlement confirms, call sync_reputation and wait for its transaction to confirm; event indexing then updates these read models.",
 		})
 	}
 	return jsonResult(map[string]any{
@@ -1077,6 +1081,18 @@ func (s *Server) handleGetReputation(ctx context.Context, req *mcp.CallToolReque
 		"damping_factor": s.cfg.ReputationDampingFactor,
 		"roles":          views,
 	})
+}
+
+func (s *Server) handleSyncReputation(ctx context.Context, _ *mcp.CallToolRequest, args escrowIDArgs) (*mcp.CallToolResult, any, error) {
+	escrow, err := s.resolveEscrowID(ctx, args.EscrowID.String())
+	if err != nil {
+		return textResult(fmt.Sprintf("not found: %v", err)), nil, nil
+	}
+	result, err := s.escrowService().SyncReputation(ctx, escrow)
+	if err != nil {
+		return textResult(fmt.Sprintf("sync reputation error: %v", err)), nil, nil
+	}
+	return jsonResult(result)
 }
 
 func (s *Server) handleMintDCT(ctx context.Context, _ *mcp.CallToolRequest, args mintDCTArgs) (*mcp.CallToolResult, any, error) {

@@ -57,6 +57,7 @@ func NewRouter(db *storage.DB, chainClient chain.ChainClient, idx *indexer.Index
 	handle("POST /api/v1/escrows", h.CreateEscrow)
 	handle("GET /api/v1/escrows", h.ListEscrows)
 	handle("GET /api/v1/escrows/{id}", h.GetEscrow)
+	handleAdmin("POST /api/v1/escrows/{id}/sync-reputation", h.SyncReputation)
 	handle("POST /api/v1/escrows/{id}/fund", h.FundEscrow)
 	handle("POST /api/v1/escrows/{id}/deposit-stake", h.DepositStake)
 	handle("POST /api/v1/escrows/{id}/deposit-verifier-stake", h.DepositVerifierStake)

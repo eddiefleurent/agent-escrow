@@ -20,6 +20,7 @@ import (
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/indexer"
 	"github.com/eddiefleurent/agent-escrow/go-server/internal/storage"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
@@ -401,6 +402,54 @@ func TestGetEscrow_Success(t *testing.T) {
 	}
 	if escrowData["Buyer"] != "0xB" {
 		t.Fatalf("expected buyer 0xB, got %v", escrowData["Buyer"])
+	}
+}
+
+func TestSyncReputation(t *testing.T) {
+	env := setup(t)
+	env.cfg.AdminToken = strings.Repeat("x", 32)
+	env.mux = NewRouter(env.db, env.mock, env.idx, env.cfg, nil)
+	ctx := context.Background()
+	factory := common.HexToAddress(env.cfg.FactoryAddress)
+	task, err := env.db.CreateTask(ctx, "Task", "", "0xabc")
+	if err != nil {
+		t.Fatalf("setup task: %v", err)
+	}
+	escrow, err := env.db.CreateEscrow(ctx, &storage.Escrow{
+		TaskID: task.ID, ChainID: env.cfg.ChainID, FactoryAddress: factory.Hex(),
+		EscrowAddress: "0x1111111111111111111111111111111111111111", EscrowID: 42, Status: "settled",
+	})
+	if err != nil {
+		t.Fatalf("setup escrow: %v", err)
+	}
+
+	rr := env.request(t, http.MethodPost, "/api/v1/escrows/"+strconv.FormatInt(escrow.ID, 10)+"/sync-reputation", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	resp := decodeJSON(t, rr)
+	if resp["tx_hash"] == "" || resp["already_recorded"] != false {
+		t.Fatalf("unexpected sync response: %v", resp)
+	}
+	if env.mock.LastSyncOutcomeID == nil || env.mock.LastSyncOutcomeID.Int64() != 42 {
+		t.Fatalf("expected factory escrow id 42, got %v", env.mock.LastSyncOutcomeID)
+	}
+
+	env.mock.OutcomeRecordedVal = true
+	env.mock.Receipt = &types.Receipt{Status: types.ReceiptStatusSuccessful}
+	rr = env.request(t, http.MethodPost, "/api/v1/escrows/"+strconv.FormatInt(escrow.ID, 10)+"/sync-reputation", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected already-recorded no-op to return 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	resp = decodeJSON(t, rr)
+	if resp["already_recorded"] != true {
+		t.Fatalf("expected already_recorded response, got %v", resp)
+	}
+	if _, ok := resp["tx_hash"]; ok {
+		t.Fatalf("already-recorded response should not include a transaction hash: %v", resp)
+	}
+	if len(env.mock.SentTxs) != 1 {
+		t.Fatalf("already-recorded request sent a transaction: %+v", env.mock.SentTxs)
 	}
 }
 

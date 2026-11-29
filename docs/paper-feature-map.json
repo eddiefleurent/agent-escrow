@@ -221,7 +221,7 @@
       {
         "id": "S6-MCP",
         "status": "implemented",
-        "notes": "Escrow lifecycle and extension tooling integrated (50 tools registered in go-server/internal/mcpserver: 36 enabled by default (including the opt-out events and A2A tools), 14 behind the UCP and emergency opt-ins); deeper monitoring semantics remain future work. Caller identity is a tool argument and is not authenticated (see P4.7).",
+        "notes": "Escrow lifecycle and extension tooling integrated (51 tools registered in go-server/internal/mcpserver: 37 enabled by default (including the opt-out events and A2A tools), 14 behind the UCP and emergency opt-ins); reputation outcome synchronization is an explicit post-settlement action; deeper monitoring semantics remain future work. Caller identity is a tool argument and is not authenticated (see P4.7).",
         "roadmap_items": [
           "10",
           "13",
@@ -328,8 +328,8 @@
       "paper_refs": [
         "4.6"
       ],
-      "decision_vs_paper": "Started with immutable counters and outcome events as a conservative substrate before richer trust models.",
-      "residual_gap": "Portfolio-style DID trust claims remain open. Counters are ungated: `createEscrow` has no `msg.sender` check (tracked as H10)."
+      "decision_vs_paper": "Started with immutable counters and outcome events as a conservative substrate before richer trust models. TaskEscrow publishes a canonical terminal outcome after transfers; a separate permissionless factory sync records it exactly once after settlement confirmation.",
+      "residual_gap": "Portfolio-style DID trust claims remain open. Explicit sync adds a transaction/gas and requires a fresh deployment; off-chain read models update after event indexing. Counters are ungated: `createEscrow` has no `msg.sender` check (tracked as H10)."
     },
     {
       "item_id": "6",

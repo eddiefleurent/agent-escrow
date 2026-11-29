@@ -721,21 +721,41 @@ func (d *DB) ListReputationEvents(ctx context.Context, address, role string, lim
 	return events, nil
 }
 
-func computeDampedCounts(outcomes []string, dampingFactor float64) DampedReputation {
+func computeDampedCounts(events []*ReputationEvent, dampingFactor float64) DampedReputation {
 	var damped DampedReputation
-	if dampingFactor <= 0 || len(outcomes) == 0 {
+	if dampingFactor <= 0 || len(events) == 0 {
 		return damped
 	}
-	n := len(outcomes)
-	for i, outcome := range outcomes {
-		weight := math.Pow(dampingFactor, float64(n-1-i))
-		switch outcome {
+	n := len(events)
+	weights := make([]float64, n)
+	for i := range events {
+		weights[i] = math.Pow(dampingFactor, float64(n-1-i))
+	}
+	for start := 0; start < n; {
+		end := start + 1
+		for end < n && events[end].OccurredAt.Equal(events[start].OccurredAt) {
+			end++
+		}
+		if end-start > 1 {
+			var total float64
+			for i := start; i < end; i++ {
+				total += weights[i]
+			}
+			shared := total / float64(end-start)
+			for i := start; i < end; i++ {
+				weights[i] = shared
+			}
+		}
+		start = end
+	}
+	for i, event := range events {
+		switch event.Outcome {
 		case "completed":
-			damped.Completed += weight
+			damped.Completed += weights[i]
 		case "disputed":
-			damped.Disputed += weight
+			damped.Disputed += weights[i]
 		case "failed":
-			damped.Failed += weight
+			damped.Failed += weights[i]
 		}
 	}
 	return damped
@@ -776,11 +796,7 @@ func (d *DB) GetReputationView(ctx context.Context, address, role string, dampin
 	if err != nil {
 		return nil, err
 	}
-	outcomes := make([]string, 0, len(events))
-	for _, ev := range events {
-		outcomes = append(outcomes, ev.Outcome)
-	}
-	view.Damped = computeDampedCounts(outcomes, dampingFactor)
+	view.Damped = computeDampedCounts(events, dampingFactor)
 	return view, nil
 }
 

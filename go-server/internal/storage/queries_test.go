@@ -485,9 +485,9 @@ func TestGetReputationView_Damped(t *testing.T) {
 	ctx := context.Background()
 
 	records := []*ReputationEvent{
-		{Address: "0xworker", Role: "worker", Outcome: "completed", TxHash: "0xtx-a", LogIndex: 0, BlockNumber: 1},
-		{Address: "0xworker", Role: "worker", Outcome: "disputed", TxHash: "0xtx-b", LogIndex: 0, BlockNumber: 2},
-		{Address: "0xworker", Role: "worker", Outcome: "completed", TxHash: "0xtx-c", LogIndex: 0, BlockNumber: 3},
+		{Address: "0xworker", Role: "worker", Outcome: "completed", TxHash: "0xtx-a", LogIndex: 0, BlockNumber: 1, OccurredAt: time.Unix(1000, 0).UTC()},
+		{Address: "0xworker", Role: "worker", Outcome: "disputed", TxHash: "0xtx-b", LogIndex: 0, BlockNumber: 2, OccurredAt: time.Unix(2000, 0).UTC()},
+		{Address: "0xworker", Role: "worker", Outcome: "completed", TxHash: "0xtx-c", LogIndex: 0, BlockNumber: 3, OccurredAt: time.Unix(3000, 0).UTC()},
 	}
 	for _, rec := range records {
 		if err := db.RecordReputationOutcome(ctx, rec); err != nil {
@@ -512,6 +512,65 @@ func TestGetReputationView_Damped(t *testing.T) {
 	}
 	if view.Damped.Failed != 0 {
 		t.Fatalf("expected damped failed to be 0, got %f", view.Damped.Failed)
+	}
+}
+
+func TestGetReputationViewDampingUsesOutcomeTimeNotInsertionOrder(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+
+	// Sync the newer completion first, then the older failure. Damping must
+	// still treat the completion as the newer outcome.
+	records := []*ReputationEvent{
+		{Address: "0xworker", Role: "worker", Outcome: "completed", TxHash: "0xsync-first", LogIndex: 0, BlockNumber: 20, OccurredAt: time.Unix(2000, 0).UTC()},
+		{Address: "0xworker", Role: "worker", Outcome: "failed", TxHash: "0xsync-second", LogIndex: 0, BlockNumber: 21, OccurredAt: time.Unix(1000, 0).UTC()},
+	}
+	for _, rec := range records {
+		if err := db.RecordReputationOutcome(ctx, rec); err != nil {
+			t.Fatalf("record reputation outcome: %v", err)
+		}
+	}
+
+	view, err := db.GetReputationView(ctx, "0xworker", "worker", 0.5)
+	if err != nil {
+		t.Fatalf("get reputation view: %v", err)
+	}
+	// Canonical order is [failed, completed], so completed receives the newer weight.
+	if view.Damped.Completed < 0.999 || view.Damped.Completed > 1.001 {
+		t.Fatalf("unexpected damped completed: %f", view.Damped.Completed)
+	}
+	if view.Damped.Failed < 0.499 || view.Damped.Failed > 0.501 {
+		t.Fatalf("unexpected damped failed: %f", view.Damped.Failed)
+	}
+}
+
+func TestGetReputationViewDampingWeightsEqualTimestampsEqually(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	publishedAt := time.Unix(2000, 0).UTC()
+
+	// Insert in the reverse of arrival order. Equal outcome timestamps must
+	// share the average positional weight instead of depending on insertion order.
+	records := []*ReputationEvent{
+		{Address: "0xworker", Role: "worker", Outcome: "completed", TxHash: "0xsync-first", LogIndex: 0, BlockNumber: 20, OccurredAt: publishedAt},
+		{Address: "0xworker", Role: "worker", Outcome: "failed", TxHash: "0xsync-second", LogIndex: 0, BlockNumber: 21, OccurredAt: publishedAt},
+	}
+	for _, rec := range records {
+		if err := db.RecordReputationOutcome(ctx, rec); err != nil {
+			t.Fatalf("record reputation outcome: %v", err)
+		}
+	}
+
+	view, err := db.GetReputationView(ctx, "0xworker", "worker", 0.5)
+	if err != nil {
+		t.Fatalf("get reputation view: %v", err)
+	}
+	// Positional weights are 0.5 and 1.0; the tie shares their average, 0.75.
+	if view.Damped.Completed < 0.749 || view.Damped.Completed > 0.751 {
+		t.Fatalf("unexpected damped completed: %f", view.Damped.Completed)
+	}
+	if view.Damped.Failed < 0.749 || view.Damped.Failed > 0.751 {
+		t.Fatalf("unexpected damped failed: %f", view.Damped.Failed)
 	}
 }
 
